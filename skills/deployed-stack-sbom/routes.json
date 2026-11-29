@@ -1,0 +1,185 @@
+{
+  "about": "The support matrix (skill design §5.15). One row for each kind of part someone runs: the route that collects it, and the probes the route needs, each with what its answers mean. scripts/capability.mjs reads this file; the rules are not written anywhere else. A row is added only for a kind someone runs, never for a guess. Each probe's \"no\" carries a code for cybershield:not_collected (guide §4.4): no_access when the person can fix it with access or a setting they control, no_route when the skill has no way to read this kind yet. Each row names the cybershield:evidence of what it collects. A row's at_collection names a check that runs only when collecting; the plan names it, so supported never hides it.",
+  "syft_tested": "1.55.0",
+  "rows": [
+    {
+      "id": "host-over-ssh",
+      "kind": "host",
+      "where": "ssh_alias",
+      "route": "D",
+      "evidence": "running",
+      "collects": "the host's own packages, over ssh",
+      "probes": [
+        "ssh_alias_configured",
+        "ssh_batch",
+        "os_package_manager"
+      ]
+    },
+    {
+      "id": "host-over-ssh-by-name",
+      "kind": "host",
+      "where": "ssh_host",
+      "route": "D",
+      "evidence": "running",
+      "collects": "the host's own packages, over ssh to a host named as [user@]host",
+      "probes": [
+        "ssh_batch",
+        "os_package_manager"
+      ]
+    },
+    {
+      "id": "host-here",
+      "kind": "host",
+      "where": "here",
+      "route": "D",
+      "evidence": "running",
+      "collects": "this machine's own packages",
+      "probes": [
+        "linux_here",
+        "os_package_manager"
+      ]
+    },
+    {
+      "id": "container-on-docker-host",
+      "kind": "container",
+      "where": "host",
+      "route": "B",
+      "evidence": "running",
+      "collects": "the running image, read by its digest from the registry, by Syft on this machine",
+      "probes": [
+        "host_reachable",
+        "docker_present",
+        "docker_without_sudo",
+        "container_running",
+        "image_digest",
+        "syft_here"
+      ],
+      "at_collection": [
+        "registry_read"
+      ]
+    },
+    {
+      "id": "application-on-platform",
+      "kind": "application",
+      "where": "platform",
+      "route": "A",
+      "evidence": "declared",
+      "collects": "the production packages of the application's lockfile, in its folder or above, at the commit the platform serves now (design §5.4, question 6)",
+      "probes": [
+        "lockfile_exact"
+      ],
+      "at_collection": [
+        "lockfile_read"
+      ]
+    }
+  ],
+  "probes": {
+    "ssh_alias_configured": {
+      "question": "Is the alias a Host entry of your ssh configuration?",
+      "no": {
+        "result": "not supported",
+        "code": "no_access",
+        "reason": "the alias is not a Host entry of your ssh configuration, so it would be looked up as a host name",
+        "fix": "add a Host entry for it to ~/.ssh/config, with its HostName and User"
+      }
+    },
+    "ssh_batch": {
+      "question": "Can this machine reach the host over ssh without a prompt?",
+      "no": {
+        "result": "not supported",
+        "code": "no_access",
+        "reason": "ssh asked for a password, a key touch or a code, or could not connect",
+        "fix": "make `ssh -o BatchMode=yes <alias or user@host> true` work: load the key in your ssh agent, or open a control master connection first"
+      }
+    },
+    "linux_here": {
+      "question": "Is this machine a Linux host?",
+      "no": {
+        "result": "not supported",
+        "code": "no_route",
+        "reason": "this machine is not Linux, so it has no host packages to read here",
+        "fix": "describe the server as a host reached over ssh"
+      }
+    },
+    "os_package_manager": {
+      "question": "Does the host keep its packages in dpkg, rpm or apk?",
+      "no": {
+        "result": "not supported",
+        "code": "no_route",
+        "reason": "the operating system's package database is not one the route reads"
+      }
+    },
+    "host_reachable": {
+      "question": "Can the host these containers run on be probed?",
+      "no": {
+        "result": "not supported",
+        "code": "no_access",
+        "reason": "the host itself could not be probed",
+        "follows": "the host's own result"
+      }
+    },
+    "docker_present": {
+      "question": "Does the host run Docker?",
+      "no": {
+        "result": "not supported",
+        "code": "no_access",
+        "reason": "the host has no Docker, and no other container runtime was found"
+      },
+      "no_when": [
+        {
+          "fact": "podman",
+          "result": "not supported",
+          "code": "no_route",
+          "reason": "the host runs Podman, which has no route yet"
+        }
+      ]
+    },
+    "docker_without_sudo": {
+      "question": "May the user run docker without sudo?",
+      "no": {
+        "result": "not supported",
+        "code": "no_access",
+        "reason": "the user cannot run docker without sudo, and the skill never uses sudo",
+        "fix": "add the user to the docker group. That user then becomes close to root on the host; the skill does not do it for you"
+      }
+    },
+    "container_running": {
+      "question": "Does a running container belong to this part?",
+      "no": {
+        "result": "not supported",
+        "code": "no_access",
+        "reason": "no running container has this Compose service name or this container name"
+      }
+    },
+    "image_digest": {
+      "question": "Does the running image have a registry digest?",
+      "no": {
+        "result": "supported in part",
+        "code": "no_route",
+        "reason": "the image was built on the host and has no registry digest: it can only be read by streaming it over ssh (route E), after its own question"
+      }
+    },
+    "syft_here": {
+      "question": "Is Syft on this machine, at the tested version or newer?",
+      "no": {
+        "result": "not supported",
+        "code": "no_access",
+        "reason": "Syft is missing, or older than the tested version",
+        "fix": "install Syft (brew install syft, or the release from github.com/anchore/syft) at the tested version or newer"
+      },
+      "newer": "Syft is newer than the tested version: the run goes on, and the summary says so"
+    },
+    "lockfile_exact": {
+      "question": "Is the application's lockfile there at its saved live commit?",
+      "no": {
+        "result": "not supported",
+        "code": "no_route",
+        "reason": "no pnpm-lock.yaml or package-lock.json at the saved commit, in the application's folder or above"
+      }
+    }
+  },
+  "checks_at_collection": {
+    "registry_read": "whether this machine can read each running image from its registry, by its digest, with the login it holds: checked when collecting, because it needs the image names, which the probes do not bring back",
+    "lockfile_read": "whether the lockfile reads, with an exact version for each package: the probe finds it by its name only; it is read when collecting"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "deployed-stack-sbom",
+  "description": "Make an SBOM of the stack you deploy (its host, its containers and its application), check it, and upload it to AppSec Watch if you want.",
+  "author": {
+    "name": "CyberShield Studio",
+    "url": "https://cybershieldstudio.com"
+  },
+  "license": "Apache-2.0",
+  "homepage": "https://cybershieldstudio.com"
+}

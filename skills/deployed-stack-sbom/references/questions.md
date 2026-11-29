@@ -1,0 +1,127 @@
+# The questions
+
+Ask these only when the saved answers do not hold them. Run
+`node scripts/answers.mjs show <repository>` first: its "Still to ask" line
+names what is open. Ask one question at a time. Ask only what no file or
+command can measure.
+
+The values in `code` are the only ones `scripts/answers.mjs` accepts. Put the
+person's answer into one of them. When no value fits, ask again; do not pick
+the nearest one.
+
+## About the app instance
+
+Ask these first. They give the context for the rest.
+
+| # | Ask | Values | In the draft |
+|---|---|---|---|
+| 1 | Is this production, staging, or something else? **The person may skip it.** | `production`, `staging`, `development`, `other` | `instance.environment`; skipped: `null`, with `instance.environment_asked: true` |
+| 2 | Which kinds of data does it hold or handle, and where: here, or in a managed service? **The person may skip it.** | kind: `card_payments`, `personal_data`, `credentials`, `none`; where (for every kind but `none`): `here`, `managed_service` | `instance.data_kinds`, a list of `{ "kind", "where" }`; skipped: `null`, with `instance.data_kinds_asked: true` |
+| 3 | If they named any data: may the file say so, or only the saved answers? A file that says "holds personal data" also tells its reader where the value is. | yes or no | `instance.data_kinds_in_file` |
+| 4 | Which app instance is this? Its address, or a name. Two deployments of one repository are two instances. | text | `instance.name`, and `instance.address` when they give one |
+
+A skipped question is not asked again on a later run unless the person asks.
+A skip changes nothing else in the run.
+
+## About each part
+
+Run `node scripts/detect.mjs <repository>` and show its proposals, each with
+its basis: what in the files supports it. (The basis is not the
+`cybershield:evidence` a file states for a unit: that says how the unit's
+packages were read.) Then ask:
+
+| # | Ask | Values | In the draft |
+|---|---|---|---|
+| 5 | Is this right: these parts, each of this kind? Remove what does not run; add what is missing. | `host`, `container`, `application` | `instance.units`, each with a `name` and a `kind` |
+| 6 | Where does each part run? A host: this machine, or which ssh alias or `user@host`? A container: on which host? An application: on which platform? | host: `{ "here": true }`, `{ "ssh_alias": "<alias>" }` or `{ "ssh_host": "<user@host>" }`; container: `{ "host": "<host unit name>" }`; application: `{ "platform": "<name>" }` | `where` of each unit |
+| 7 | Can a person on the internet send requests to it? Not asked of a host: its file says `host` (guide §6.4). | `internet`, `host` (the host itself), `internal` (only other parts reach it) | `exposure` of each unit |
+| 8 | For each container: do you build this image, or pull someone else's? | `own`, `published` | `image_source` of each container |
+
+For an application, also save the folder `detect` names for it as its
+`folder` (`.` for the repository's root). The lockfile is looked for in
+that folder, then in each folder above it, as a workspace keeps one at its
+root. When `detect` says the folder is not known, ask which folder
+the application is built from.
+
+For an application, also ask which commit the platform serves now (design
+§5.4, question 6): the platform's dashboard names it for the live
+deployment. Save it as `commit` (7 to 40 hex digits). The lockfile is read
+at that commit, not at the top of a branch (guide §6.1).
+
+For a container that runs a JavaScript app the person builds, ask whether the
+build compiles the npm packages into the app's own files (Next.js
+`output: "standalone"`, or a bundler such as esbuild). If so, save the app's
+`pnpm-lock.yaml` or `package-lock.json` path as the container's `lockfile`:
+its packages are read at the commit the image names (guide §6.7). `detect`
+lists the lockfiles. In a workspace whose lockfile is at the root, also save the
+app's own folder as the container's `folder`.
+
+For an application whose folder has both a `pnpm-lock.yaml` and a
+`package-lock.json` at the live commit, collection asks which one built it:
+save that path as the application's `lockfile`.
+
+For either, development dependencies are left out. Ask whether the build
+compiles any of them into the app (a UI library a bundler includes, for
+example), and save their names as `dev_shipped` (guide §6.5).
+
+For question 6 of this table (where each part runs), ask for the alias from the person's `~/.ssh/config`, or
+the host as they type it to ssh, `user@host`. Never edit their ssh
+configuration. An alias has no dot; a host name has one. With a host name,
+ssh must find the key by itself, in their ssh agent (`ssh-add <key file>`)
+or their own ssh defaults, since the skill never takes a key path; and the name is kept in `stack.json`, so tell them
+before saving that it is there if they commit that file. It never goes into
+the SBOM file.
+
+For question 7, `detect` shows the published ports and the address each is
+bound to. That is evidence, not the answer: a firewall, a security group or a
+reverse proxy can change it. Show the evidence, then ask.
+
+For a container the person builds (`own`), also ask which Dockerfile in the
+repository builds it, and save the path as its `dockerfile` (`detect` lists
+the Dockerfiles; a Compose `build` names one). The image's base is read from
+that file at the commit the image names.
+
+When one host runs two Compose projects with a service of the same name
+(staging and production on one machine), `probe.mjs` says it cannot tell
+which is this part. Ask which project it is, and save it as the
+container's `compose_project`.
+
+For question 8, `detect` proposes `own` when a Compose file builds the image
+and `published` when it comes from Docker Hub. An image from another registry
+is often the person's own. Ask.
+
+## About the commands
+
+| # | Ask | Values | In the draft |
+|---|---|---|---|
+| 8b | May the skill run these commands on each host? Show the whole list `scripts/probe.mjs --dry-run` prints. | the hash it prints, on a yes | `approved_commands` of each host the person approved it for |
+
+A list with another hash is a new list: ask again.
+
+## About the upload
+
+| # | Ask | Values | In the draft |
+|---|---|---|---|
+| 9 | A new asset in AppSec Watch, or an update of an existing one? Asked on the first run only. The person may say they do not know yet. | new, with a label; or an update, with the asset id | `instance.asset`: `{ "new": true, "label": "<label>" }` or `{ "id": "<asset id>" }` |
+| 10 | Stop and ask before each upload? Default yes. Ask only when the person wants uploads without a question, such as from a deploy script. | yes or no | `instance.stop_before_upload` |
+
+## Saving
+
+Write the answers as a draft, then save it:
+
+```bash
+node scripts/answers.mjs save <repository> --from <draft.json>
+```
+
+The draft is `{ "instance": { … } }`, with the fields of the tables above.
+Write it in `<repository>/.deployed-stack-sbom/`. `save` refuses a value that
+is not in the lists, an address given as an ssh alias, a `ssh_host` with no dot, and any value that
+looks like a secret or a private address. It lists the problems; fix the
+draft and save again. A saved instance keeps its `bom-ref` and its units'
+`bom-ref`s on every later save. Leave `bom_ref` out of the draft: `save`
+refuses a draft that holds one. An instance is matched by its `name`, so
+keep the name the same on every run.
+
+On a later run, the draft needs only the new answers. A field it leaves out
+keeps its saved answer; a field set to `null` clears it. List every unit
+that still runs: a unit left out of the draft is removed.

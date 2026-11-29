@@ -1,0 +1,136 @@
+#!/usr/bin/env node
+/**
+ * The probes of the interview (skill design §5.15 step 2, §5.8): fixed,
+ * read-only commands that check each part of an app instance, then the plan
+ * of what can be collected (`capability.mjs`, `routes.json`).
+ *
+ *   node scripts/probe.mjs <repository> --instance <name> --dry-run [--json]
+ *   node scripts/probe.mjs <repository> --instance <name> --approved <hash> [--json]
+ *
+ * `--dry-run` prints every command it would run, here and on each host, and
+ * a hash of that list. It runs nothing. A real run needs that hash, after the
+ * person has approved the list (design §5.8 item 4): a new version of the
+ * skill with another list has another hash, and is asked about again. A host
+ * whose saved answers hold the same hash in `approved_commands` needs no flag.
+ *
+ * On a host: `ssh -o BatchMode=yes -o ConnectTimeout=10 <alias> sh -s`, with one fixed script on
+ * standard input (design §5.8 item 1). No sudo, nothing written there. What
+ * comes back is counts, categories and the container names the parts are
+ * matched by: no image name, no package, no value of a variable. The facts are saved in
+ * `<repository>/.deployed-stack-sbom/probes/<instance>.json`, the input of
+ * the gap report.
+ *
+ * Exit: 0 every part supported with nothing left to check, 1 a part not
+ * supported, supported in part, or provisional (a check that runs only when
+ * collecting),
+ * 2 a usage error, the list not approved, or no saved answers.
+ */
+
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { plan } from "./capability.mjs";
+import { partsKey, writeInside } from "./files.mjs";
+import { HOST_SCRIPT, commandList, parseHostOutput } from "./host-script.mjs";
+import { lockfileCandidates } from "./lockfile.mjs";
+import { approvedList, fail, hostLabel, hostsOf, loadInstance, plain, recordName, redacted, run, runOnHost, syftVersion } from "./session.mjs";
+
+const USAGE = "Usage: node scripts/probe.mjs <repository> --instance <name> (--dry-run | --approved <hash>) [--json]";
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROUTES = JSON.parse(readFileSync(path.join(HERE, "..", "routes.json"), "utf8"));
+
+/** The host script ran to its end: its last section is there (Codex, K2b round 5). */
+const complete = (result) => result.status === 0 && /^## outside$/m.test(result.stdout);
+
+/** The facts of one host. Every command is one of the approved list. */
+function probeHost(unit) {
+  const result = runOnHost(unit, HOST_SCRIPT, complete);
+  // A host named as user@host has no alias to check, so none is recorded (Codex, decision 21 round 1).
+  const alias = unit.where.ssh_alias ? { ssh_alias_configured: true } : {};
+  if (result.status === "ok") return { ...parseHostOutput(result.stdout), ...(unit.where.here ? {} : { ...alias, ssh_batch: true }) };
+  if (result.status === "alias-not-configured") return { probed: false, ssh_alias_configured: result.configured };
+  if (result.status === "not-linux" || unit.where.here) return { probed: false };
+  // ssh's own failure is a no; anything that broke off mid-probe is could not tell.
+  return { probed: false, ...alias, ssh_batch: result.status === "refused" ? false : null };
+}
+
+/**
+ * For each application, whether its lockfile is there at its saved live
+ * commit, by the candidates collection reads (`lockfileCandidates`), with the
+ * approved `git show`: the working tree can differ from what runs, after a
+ * rollback (Codex, K6 round 2). No commit saved: could not tell.
+ */
+function lockfileExact(root, units) {
+  return Object.fromEntries(units.map((unit) => {
+    if (typeof unit.commit !== "string" || typeof unit.folder !== "string") return [unit.name, null];
+    // A commit this checkout does not have (a shallow clone, a fetch not made) is could not tell, not "no lockfile" (Codex, K6 round 4).
+    if (run("git", ["-C", root, "show", `${unit.commit}:`]).status !== 0) return [unit.name, null];
+    const found = (typeof unit.lockfile === "string" ? [{ lockfile: unit.lockfile }] : lockfileCandidates(unit.folder)).some(({ lockfile }) => run("git", ["-C", root, "show", `${unit.commit}:${lockfile}`]).status === 0);
+    return [unit.name, found];
+  }));
+}
+
+function printPlan(instance, result) {
+  const lines = [`Plan for ${plain(instance.name)}:`];
+  for (const part of result.parts) {
+    lines.push(`  - ${plain(part.unit)} (${part.kind}): ${part.result.toUpperCase()}${part.provisional ? " (PROVISIONAL)" : ""}${part.route ? `, route ${part.route}: ${plain(part.collects)}` : ""}`);
+    if (part.reason) lines.push(`      why: ${plain(part.reason)}${part.decided_by ? ` (probe ${part.decided_by})` : ""}`);
+    if (part.fix) lines.push(`      you can: ${plain(part.fix)}`);
+    for (const check of part.at_collection ?? []) lines.push(`      still to check when collecting: ${plain(check)}`);
+    if (part.compared === false) lines.push("      its packages are collected but not compared: no advisory feed covers this release");
+    const outside = part.outside;
+    if (outside && (outside.snaps || outside.opt || outside.usr_local_bin)) {
+      lines.push(`      outside the package database, not collected: ${[outside.snaps ? `${outside.snaps} snaps` : null, outside.opt ? `${outside.opt} entries in /opt` : null, outside.usr_local_bin ? `${outside.usr_local_bin} in /usr/local/bin` : null].filter(Boolean).join(", ")}`);
+    }
+  }
+  for (const container of result.unnamed) lines.push(`  - running on ${plain(container.host)} but not described: ${plain(container.name)}. Ask whether it is part of this app instance.`);
+  if (result.syft.note) lines.push(`  Syft ${plain(result.syft.found)}: ${result.syft.note}.`);
+  console.log(lines.join("\n"));
+}
+
+function main(argv) {
+  const json = argv.includes("--json");
+  const dryRun = argv.includes("--dry-run");
+  const rest = argv.filter((arg) => arg !== "--json" && arg !== "--dry-run");
+  const take = (flag) => {
+    const index = rest.indexOf(flag);
+    if (index === -1) return null;
+    const value = rest[index + 1];
+    if (!value || value.startsWith("--")) fail(USAGE);
+    rest.splice(index, 2);
+    return value;
+  };
+  const name = take("--instance");
+  const approved = take("--approved");
+  if (rest.length !== 1 || !name || (dryRun === Boolean(approved))) fail(USAGE);
+  const root = path.resolve(rest[0]);
+  const instance = loadInstance(root, name);
+  if (dryRun) {
+    const list = commandList(hostsOf(instance).map(hostLabel));
+    console.log(json ? JSON.stringify({ commands: list.text, hash: list.hash }, null, 2) : `${list.text}\n\nHash: ${list.hash}\nShow this list to the person. If they approve it, run again with --approved ${list.hash}.`);
+    return;
+  }
+  const list = approvedList(instance, approved);
+  const hosts = hostsOf(instance);
+
+  const facts = { version: 1, local: { platform: process.platform, syft: syftVersion() }, hosts: {}, lockfile_exact: lockfileExact(root, instance.units.filter((unit) => unit.kind === "application")) };
+  for (const unit of hosts) facts.hosts[unit.name] = probeHost(unit);
+  const result = plan(instance, facts, ROUTES);
+
+  // The parts the record was made for: the gap report refuses a record of parts that changed since (Codex, K2b round 2).
+  const parts = partsKey(instance);
+  let target;
+  try {
+    target = writeInside(root, ["probes", `${recordName(instance)}.json`], `${JSON.stringify({ instance: instance.name, at: new Date().toISOString(), parts, hash: list.hash, facts, plan: result }, null, 2)}\n`);
+  } catch (error) {
+    fail(plain(error instanceof Error ? error.message : error));
+  }
+
+  const shown = redacted(result);
+  if (json) console.log(JSON.stringify({ saved: path.relative(root, target), ...shown }, null, 2));
+  else printPlan(instance, shown);
+  // 0 only when nothing is left to check: a provisional part still waits for collection.
+  process.exitCode = result.parts.every((part) => part.result === "supported" && !part.provisional) ? 0 : 1;
+}
+
+main(process.argv.slice(2));

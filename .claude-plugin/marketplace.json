@@ -1,0 +1,14 @@
+{
+  "name": "deployed-stack-sbom",
+  "owner": {
+    "name": "CyberShield Studio"
+  },
+  "description": "Make an SBOM of the stack you deploy (its host, its containers and its application), check it, and upload it to AppSec Watch if you want.",
+  "plugins": [
+    {
+      "name": "deployed-stack-sbom",
+      "source": "./",
+      "description": "Make an SBOM of the stack you deploy (its host, its containers and its application), check it, and upload it to AppSec Watch if you want."
+    }
+  ]
+}

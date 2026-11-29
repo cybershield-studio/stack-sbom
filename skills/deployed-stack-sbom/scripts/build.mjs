@@ -1,0 +1,449 @@
+#!/usr/bin/env node
+/**
+ * Make one asset inventory of an app instance from what `collect.mjs` saved
+ * (skill design §5.1 step 5; guide §6.6, the merge, and §4.1, §4.4, the
+ * properties).
+ *
+ *   node scripts/build.mjs <repository> --instance <name> [--json]
+ *
+ * The root is the app instance, with its saved `bom-ref`. Each saved part is
+ * one unit, with its saved `bom-ref`, so a second run gives the same
+ * identities (design §11 item 4):
+ *
+ * - a collected container: Syft's components, `file` entries left out, every
+ *   `bom-ref` and edge prefixed with the unit, and its facts as properties:
+ *   `exposure`, `evidence` (`running`: read by the digest that runs),
+ *   `image_source` (the person's answer), `image_ref` (a published image,
+ *   with its tag, never a private registry), `image_base` (an image the person
+ *   builds: the final FROM of its Dockerfile at the commit the image's
+ *   revision label names) and `start_command`;
+ * - a part not collected: a unit with no packages and
+ *   `cybershield:not_collected` of `<code> <reason>` (guide §4.4).
+ *
+ * The root carries `environment`, when the person gave one, and `data_kinds`
+ * only when the person said the file may name them.
+ *
+ * Writes `<repository>/.deployed-stack-sbom/out/<instance>.cdx.json`. Then run
+ * `check.mjs` and `privacy.mjs` on it, as for any file.
+ *
+ * Exit: 0 written, 1 nothing collected (no file: the gap report is the
+ * output), 2 a usage error or no current collection.
+ */
+
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+import { readDockerfile } from "./dockerfile.mjs";
+import { originLayer, splitLayers, stepText } from "./layers.mjs";
+import { osComponent, purlOf } from "./host-packages.mjs";
+import { answersKey, partsKey, writeInside } from "./files.mjs";
+import { privateKinds } from "./private-values.mjs";
+import { npmPurl, pairOf } from "./lockfile.mjs";
+import { checkable, toolOf } from "./reader.mjs";
+import { fail, loadInstance, plain, recordName, redacted, run } from "./session.mjs";
+
+const USAGE = "Usage: node scripts/build.mjs <repository> --instance <name> [--without-lockfile] [--json]";
+/** The fields of a Syft component the reader or a person needs (as the builder keeps them). */
+const KEPT_FIELDS = ["type", "name", "version", "purl", "cpe", "licenses"];
+const KEPT_SYFT = new Set(["syft:package:type", "syft:package:foundBy"]);
+const LOCATION_PATH = /^syft:location:\d+:path$/;
+/** A unit fact longer than this is ignored by the reader (guide §4.1): it is left out. */
+const FACT_CHARS = 300;
+const UNIT_TYPE = { host: "platform", container: "container", application: "application" };
+/** Guide §6.5: a development dependency compiled into the app ships; no file says which, so the person names them. */
+const DEV_NOTE = "development dependencies are left out: name any the build compiles into the app as dev_shipped (references/questions.md)";
+const PLATFORM_NOTE = "the platform's OS and CPU are not known, so packages the lockfile has for every platform are kept (guide §6.5 step 3)";
+
+const prop = (name, value) => ({ name: `cybershield:${name}`, value: String(value) });
+
+/** One argument as a shell would read it back: Python's `shlex.quote`. */
+function shellQuote(word) {
+  if (word === "") return "''";
+  return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'"'"'`)}'`;
+}
+
+/** `Entrypoint` and `Cmd` as one line (guide §6.3 step 4), or null. */
+function startCommand(entrypoint, cmd) {
+  if (!Array.isArray(entrypoint) || !Array.isArray(cmd)) return null;
+  const words = [...entrypoint, ...cmd];
+  const line = words.map(shellQuote).join(" ");
+  return words.length > 0 && line.length <= FACT_CHARS ? line : null;
+}
+
+/**
+ * A repository URL as host/owner/repo: `git@github.com:o/r.git`,
+ * `https://user@github.com/o/r.git` and `https://github.com/o/r/` are one
+ * (`repo_id` in the retired builder (app_stack/inventory/build-stack-inventory.py, last in 6c3c299), rule for rule).
+ */
+function repoId(url) {
+  let text = String(url).trim().replace(/^git@([^:]+):/, "$1/");
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text) && !/^(https?|ssh|git):\/\//i.test(text)) return text;
+  text = text.replace(/^(https?|ssh|git):\/\//i, "").replace(/^[^@/]+@/, "");
+  return text.replace(/(\.git)?\/*$/, "");
+}
+
+/**
+ * The person's answer, checked against the image that runs now (design §5.9,
+ * guide §6.3 step 5): its source label naming this repository says `own`,
+ * naming another says `published`. A label that disagrees with the answer
+ * leaves the property out, to ask again (Codex, K3 round 4). No label, or no
+ * remote to compare with: the answer stands.
+ */
+function checkedSource(unit, collected, remote) {
+  if (!unit.image_source || !collected.source || !remote) return { source: unit.image_source ?? null };
+  const labelled = repoId(collected.source) === repoId(remote) ? "own" : "published";
+  return labelled === unit.image_source ? { source: unit.image_source } : { source: null, why: `the image's source label says ${labelled}, the saved answer ${unit.image_source}: ask again who builds it` };
+}
+
+/** The base of an image the person builds, or null with the reason (guide §6.3 step 6). */
+function imageBase(root, unit, collected) {
+  if (unit.image_source !== "own") return { base: null };
+  if (typeof unit.dockerfile !== "string") return { base: null, why: "no Dockerfile saved for it" };
+  const revision = collected.revision;
+  if (!revision || !/^[0-9a-f]{7,40}$/.test(revision)) return { base: null, why: "the image names no commit it was built from (org.opencontainers.image.revision)" };
+  const shown = run("git", ["-C", root, "show", `${revision}:${unit.dockerfile}`]);
+  if (shown.status !== 0) return { base: null, why: "the Dockerfile is not in the repository at the commit the image names" };
+  const dockerfile = shown.stdout;
+  const { base, fromBuild, fromArgs } = readDockerfile(dockerfile);
+  // A base named through an ARG is left out, as the builder does: the build may have set another value than the default.
+  if (!base || fromBuild.length > 0 || fromArgs || base.includes("$")) return { base: null, why: "the Dockerfile's base is set through a build argument", dockerfile };
+  if (base.toLowerCase() === "scratch") return { base: null, why: "the image is built from scratch", dockerfile };
+  if (base.length > FACT_CHARS || privateKinds(base).length > 0) return { base: null, why: "the base is in a private registry", dockerfile };
+  return { base, dockerfile };
+}
+
+/**
+ * The layer facts of an image the person builds (guide §6.3 step 7): written
+ * only when every check passes, else none of them. A step's text is left out
+ * when the privacy check flags it (a token in a RUN line); its layer stays.
+ */
+function layerFacts(layers, dockerfile, folder) {
+  if (layers.why) return { why: layers.why };
+  if (layers.onbuild !== false) return { why: "the base image has ONBUILD steps: they add layers of yours on the base side" };
+  if (typeof dockerfile !== "string") return { why: "the Dockerfile at the commit the image names could not be read" };
+  let image;
+  try {
+    image = JSON.parse(readFileSync(path.join(folder, layers.file), "utf8"));
+  } catch {
+    return { why: "the image's history or layers could not be read" };
+  }
+  if (!Array.isArray(layers.base_layers)) return { why: "the base image's layers were not read: collect again" };
+  const split = splitLayers(image, dockerfile, { layers: layers.base_layers });
+  if (split.why) return { why: split.why };
+  const properties = split.base.map((id) => prop("base_layer", id));
+  let hidden = 0;
+  for (const layer of split.own) {
+    const step = stepText(layer.created_by);
+    const shown = step && privateKinds(step).length === 0 ? step : null;
+    if (step && !shown) hidden += 1;
+    properties.push(prop("own_layer", shown ? `${layer.id} ${shown}` : layer.id));
+  }
+  const ids = [...split.base, ...split.own.map((layer) => layer.id)];
+  return {
+    properties,
+    order: new Map(ids.map((id, index) => [id, index])),
+    base: new Set(split.base),
+    notes: hidden > 0 ? [`${hidden} step${hidden === 1 ? "" : "s"} of the Dockerfile left unnamed: ${hidden === 1 ? "it holds" : "they hold"} something that looks like a secret or a private address`] : [],
+  };
+}
+
+/** A collected container as a unit: Syft's components, prefixed, and the unit's facts. */
+function containerUnit(root, unit, collected, folder, remote) {
+  const document = JSON.parse(readFileSync(path.join(folder, collected.file), "utf8"));
+  const prefix = unit.bom_ref.replace(/^unit:/, "");
+  const refs = new Map();
+  // Syft's edges from the scanned image itself are the unit's (guide §6.6 step 6; Codex, K3 round 1).
+  const scanned = document.metadata?.component?.["bom-ref"];
+  if (typeof scanned === "string") refs.set(scanned, unit.bom_ref);
+  const components = [];
+  const located = new Map();
+  for (const component of Array.isArray(document.components) ? document.components : []) {
+    if (!component || typeof component !== "object" || component.type === "file") continue;
+    const kept = { "bom-ref": `${prefix}:${component["bom-ref"] ?? components.length}` };
+    if (typeof component["bom-ref"] === "string") refs.set(component["bom-ref"], kept["bom-ref"]);
+    for (const field of KEPT_FIELDS) if (component[field] !== undefined) kept[field] = component[field];
+    // Each location's layer, for the layer facts below (guide §6.3 step 7.4); not kept in the file.
+    if (Array.isArray(component.properties)) located.set(kept["bom-ref"], component.properties);
+    const properties = (Array.isArray(component.properties) ? component.properties : []).filter((entry) => entry && typeof entry.name === "string" && (KEPT_SYFT.has(entry.name) || LOCATION_PATH.test(entry.name)));
+    if (properties.length > 0) kept.properties = properties;
+    components.push(kept);
+  }
+  const edges = [];
+  for (const entry of Array.isArray(document.dependencies) ? document.dependencies : []) {
+    const from = refs.get(entry?.ref);
+    const to = (Array.isArray(entry?.dependsOn) ? entry.dependsOn : []).map((ref) => refs.get(ref)).filter(Boolean);
+    if (from && to.length > 0) edges.push({ ref: from, dependsOn: to });
+  }
+  const notes = [];
+  const properties = [];
+  if (unit.exposure) properties.push(prop("exposure", unit.exposure));
+  properties.push(prop("evidence", "running"));
+  const { source, why: sourceWhy } = checkedSource(unit, collected, remote);
+  if (source) properties.push(prop("image_source", source));
+  else if (sourceWhy) notes.push(`image_source left out: ${sourceWhy}`);
+  const configured = collected.configured ?? "";
+  // Only a reference the newest image check can read: a tag, on a public registry (lib/appsec/newest-image.ts `checkable`).
+  // Any other host may be private, and names nothing the check can use (Codex, K3 round 1).
+  if (source === "published") {
+    if (configured && checkable(configured) && privateKinds(configured).length === 0) properties.push(prop("image_ref", configured));
+    else notes.push("image_ref left out: the image was started by digest alone, or from a registry the newest image check does not read");
+  }
+  const { base, why, dockerfile } = source === "own" ? imageBase(root, unit, collected) : { base: null };
+  if (base) properties.push(prop("image_base", base));
+  else if (why) notes.push(`image_base left out: ${why}`);
+  // A collection made before the layer facts were read has none of their inputs (Codex, K10 round 5).
+  if (source === "own" && !collected.layers) notes.push("the layer facts left out: this collection has no image history: collect again");
+  if (source === "own" && collected.layers) {
+    const facts = layerFacts(collected.layers, dockerfile, folder);
+    if (facts.why) notes.push(`the layer facts left out: ${facts.why}`);
+    else {
+      properties.push(...facts.properties);
+      notes.push(...facts.notes);
+      // The layer that added each package: base or a step of the person's (guide §4.1 origin_layer).
+      for (const component of components) {
+        const layer = originLayer(located.get(component["bom-ref"]), facts.order, facts.base);
+        if (layer) (component.properties ??= []).push(prop("origin_layer", layer));
+      }
+    }
+  }
+  // A start command can carry a secret typed on the command line: one the privacy check flags is left out (guide §7; Codex, K3 round 1).
+  const start = startCommand(collected.entrypoint, collected.cmd);
+  if (start && privateKinds(start).length === 0) properties.push(prop("start_command", start));
+  else if (start) notes.push("start_command left out: it holds something that looks like a secret or a private address");
+  // A bundled JavaScript app compiles its npm packages into its own files, where an image scan does not see them (guide §6.7):
+  // the lockfile's closure at the commit the image names, the app's own copies in the image kept, not added twice.
+  if (collected.lock_file) {
+    const lock = JSON.parse(readFileSync(path.join(folder, collected.lock_file), "utf8"));
+    const present = new Map(components.filter(appCopy).map((component) => [`${component.name}@${component.version}`, component["bom-ref"]]));
+    const added = lockComponents(prefix, lock, present);
+    components.push(...added.components);
+    edges.push(...added.edges);
+    if (added.direct.length > 0) edges.push({ ref: unit.bom_ref, dependsOn: added.direct });
+    if (!(Array.isArray(unit.dev_shipped) && unit.dev_shipped.length > 0)) notes.push(DEV_NOTE);
+  } else if (collected.lock_error) {
+    notes.push(`its lockfile was not added: ${collected.lock_error}`);
+  } else if (components.some((component) => /^pkg:(?:npm\/|generic\/node@)/.test(component.purl ?? ""))) {
+    notes.push("if this image bundles a JavaScript app, most of its npm packages are not in the scan: save the app's lockfile for this part (references/questions.md) and collect again (guide §6.7)");
+  }
+  const digest = String(collected.digest ?? "").split("@").pop();
+  return { unit: { "bom-ref": unit.bom_ref, type: "container", name: unit.name, ...(digest ? { version: digest } : {}), properties, components }, edges, notes };
+}
+
+/**
+ * A lockfile's packages as components, with `cybershield:source` of
+ * `lockfile@<commit>` (guide §4.1), and their edges; a pair already in
+ * `present` (the image scan has the app's copy) is not added again, and its
+ * edges point at that component (guide §6.7 step 3).
+ */
+function lockComponents(prefix, lock, present = new Map()) {
+  const refs = new Map(present);
+  const components = [];
+  for (const pair of Object.keys(lock.edges).sort()) {
+    if (present.has(pair)) continue;
+    const [name, version] = pairOf(pair);
+    const ref = `${prefix}:lock:${pair}`;
+    refs.set(pair, ref);
+    components.push({ "bom-ref": ref, type: "library", name, version, purl: npmPurl(pair), properties: [prop("source", `lockfile@${lock.commit}`)] });
+  }
+  const edges = [];
+  for (const [pair, children] of Object.entries(lock.edges)) {
+    const to = children.map((child) => refs.get(child)).filter(Boolean);
+    if (refs.has(pair) && to.length > 0) edges.push({ ref: refs.get(pair), dependsOn: to });
+  }
+  return { components, edges, direct: lock.direct.map((pair) => refs.get(pair)).filter(Boolean) };
+}
+
+/** An npm component of the image that is the app's copy: one location in a node_modules tree that is no package manager's own (guide §6.7 step 3). */
+function appCopy(component) {
+  if (!String(component.purl ?? "").startsWith("pkg:npm/")) return false;
+  const paths = (component.properties ?? []).filter((entry) => LOCATION_PATH.test(entry.name) && typeof entry.value === "string").map((entry) => entry.value);
+  return paths.some((location) => location.includes("/node_modules/") && toolOf(location) === null);
+}
+
+/** One plain word for `cybershield:platform` (guide §4.1): `Vercel` → `vercel`; anything else is left out. */
+const platformWord = (platform) => {
+  const word = String(platform ?? "").trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9.-]{0,39}$/.test(word) ? word : null;
+};
+
+/** A collected application (route A): the production closure of its lockfile at the live commit. */
+function applicationUnit(unit, collected, folder) {
+  const lock = JSON.parse(readFileSync(path.join(folder, collected.file), "utf8"));
+  const prefix = unit.bom_ref.replace(/^unit:/, "");
+  const { components, edges, direct } = lockComponents(prefix, lock);
+  const properties = [];
+  if (unit.exposure) properties.push(prop("exposure", unit.exposure));
+  // `declared`: read from a declaration, the lockfile, not from what runs (guide §4.4).
+  properties.push(prop("evidence", "declared"));
+  const platform = platformWord(unit.where?.platform);
+  if (platform) properties.push(prop("platform", platform));
+  return { unit: { "bom-ref": unit.bom_ref, type: "application", name: unit.name, version: lock.commit, properties, components }, edges: [...edges, ...(direct.length > 0 ? [{ ref: unit.bom_ref, dependsOn: direct }] : [])] };
+}
+
+/** A collected host as a unit: its packages under one operating-system component, and its facts (guide §6.4). */
+function hostUnit(unit, collected, folder) {
+  const facts = JSON.parse(readFileSync(path.join(folder, collected.file), "utf8"));
+  const prefix = unit.bom_ref.replace(/^unit:/, "");
+  const used = new Set();
+  const packages = facts.packages.map((pkg) => {
+    // One ref per package, version and architecture: rpm lists a name once for each architecture, and a kernel once
+    // for each installed version, in no fixed order. The version keeps each ref the same on every run (Codex, K4 round 4).
+    const base = `${prefix}:${pkg.type}:${pkg.name}@${pkg.version}:${pkg.arch ?? ""}`;
+    let ref = base;
+    for (let n = 2; used.has(ref); n += 1) ref = `${base}#${n}`;
+    used.add(ref);
+    return { "bom-ref": ref, type: "library", name: pkg.name, version: pkg.version, purl: purlOf(pkg, facts.os) };
+  });
+  const os = osComponent(facts.os);
+  // Guide §6.4: a host unit's exposure is `host`, whatever was answered: its packages are the host's own (Codex, K4 round 5).
+  const properties = [prop("exposure", "host"), prop("evidence", "running")];
+  if (facts.host_facts.os_release_lock) properties.push(prop("os_release_lock", facts.host_facts.os_release_lock));
+  if (facts.host_facts.auto_update) properties.push(prop("auto_update", facts.host_facts.auto_update));
+  if (facts.kernel) properties.push(prop("running_kernel", facts.kernel));
+  return { "bom-ref": unit.bom_ref, type: "platform", name: unit.name, properties, components: [{ "bom-ref": `${prefix}:os`, type: "operating-system", name: os.name, version: os.version, components: packages }] };
+}
+
+function notCollectedUnit(unit, entry) {
+  const properties = [];
+  const exposure = unit.kind === "host" ? "host" : unit.exposure;
+  if (exposure) properties.push(prop("exposure", exposure));
+  properties.push(prop("not_collected", `${entry.code} ${entry.reason}`));
+  return { "bom-ref": unit.bom_ref, type: UNIT_TYPE[unit.kind] ?? "application", name: unit.name, properties, components: [] };
+}
+
+function main(argv) {
+  const json = argv.includes("--json");
+  const withoutLockfile = argv.includes("--without-lockfile");
+  const rest = argv.filter((arg) => arg !== "--json" && arg !== "--without-lockfile");
+  const at = rest.indexOf("--instance");
+  const name = at === -1 ? null : rest[at + 1];
+  if (!name || name.startsWith("--")) fail(USAGE);
+  rest.splice(at, 2);
+  if (rest.length !== 1) fail(USAGE);
+  const root = path.resolve(rest[0]);
+  const instance = loadInstance(root, name);
+  const folder = path.join(root, ".deployed-stack-sbom", "parts", recordName(instance));
+  let collection;
+  try {
+    collection = JSON.parse(readFileSync(path.join(folder, "collection.json"), "utf8"));
+  } catch {
+    fail("No collection for this instance: run scripts/collect.mjs first.");
+  }
+  if (collection.parts !== partsKey(instance)) fail("The parts changed since the last collection: run scripts/probe.mjs and scripts/collect.mjs again first.");
+  // The collection made after the latest probe, and no other: an older one would describe what ran then (Codex, K3 round 1).
+  let probe = null;
+  try {
+    probe = JSON.parse(readFileSync(path.join(root, ".deployed-stack-sbom", "probes", `${recordName(instance)}.json`), "utf8"));
+  } catch {
+    probe = null;
+  }
+  if (!probe || collection.probe_at !== probe.at || typeof collection.at !== "string") fail("The collection is not the one made after the latest probe: run scripts/collect.mjs again first.");
+  // A saved lockfile that was not added leaves the app's packages out: a file without them only on the person's word (Codex, K6 round 4).
+  const lockless = instance.units.filter((unit) => collection.units?.[unit.name]?.status === "collected" && collection.units[unit.name].lock_error);
+  if (lockless.length > 0 && !withoutLockfile) {
+    // The last run's file goes too: it would pass for this run's (Codex, K6 round 5).
+    rmSync(path.join(root, ".deployed-stack-sbom", "out", `${recordName(instance)}.cdx.json`), { force: true });
+    rmSync(path.join(root, ".deployed-stack-sbom", "out", `${recordName(instance)}.build.json`), { force: true });
+    fail([
+      "No file written: the lockfile of these parts was not added, so the packages their app bundles would be missing:",
+      ...lockless.map((unit) => `  - ${plain(redacted(unit.name))}: ${plain(redacted(collection.units[unit.name].lock_error))}`),
+      "Fix that and run scripts/collect.mjs again. Or, if the person says to write the file without those packages, build with --without-lockfile.",
+    ].join("\n"));
+  }
+
+  const remoteRead = run("git", ["-C", root, "config", "--get", "remote.origin.url"]);
+  const remote = remoteRead.status === 0 ? remoteRead.stdout.trim() || null : null;
+  const units = [];
+  const dependencies = [{ ref: instance.bom_ref, dependsOn: instance.units.map((unit) => unit.bom_ref) }];
+  const summary = [];
+  for (const unit of instance.units) {
+    const entry = collection.units?.[unit.name] ?? { status: "not collected", code: "no_route", reason: "the collection has no result for it" };
+    if (entry.status === "collected" && unit.kind === "application") {
+      let app;
+      try {
+        app = applicationUnit(unit, entry, folder);
+      } catch {
+        fail(`The collected lockfile of ${plain(unit.name)} cannot be read: run scripts/collect.mjs again.`);
+      }
+      units.push(app.unit);
+      dependencies.push(...app.edges);
+      summary.push({ unit: unit.name, status: "collected", packages: app.unit.components.length, notes: [...(Array.isArray(unit.dev_shipped) && unit.dev_shipped.length > 0 ? [] : [DEV_NOTE]), PLATFORM_NOTE] });
+    } else if (entry.status === "collected" && unit.kind === "host") {
+      let host;
+      try {
+        host = hostUnit(unit, entry, folder);
+      } catch {
+        fail(`The collected packages of ${plain(unit.name)} cannot be read: run scripts/collect.mjs again.`);
+      }
+      units.push(host);
+      summary.push({ unit: unit.name, status: "collected", packages: host.components[0].components.length, notes: [] });
+    } else if (entry.status === "collected") {
+      let built;
+      try {
+        built = containerUnit(root, unit, entry, folder, remote);
+      } catch {
+        fail(`The collected file of ${plain(unit.name)} cannot be read: run scripts/collect.mjs again.`);
+      }
+      units.push(built.unit);
+      dependencies.push(...built.edges);
+      summary.push({ unit: unit.name, status: "collected", packages: built.unit.components.filter((component) => typeof component.purl === "string").length, notes: built.notes });
+    } else {
+      units.push(notCollectedUnit(unit, entry));
+      summary.push({ unit: unit.name, status: "not collected", code: entry.code, reason: entry.reason });
+    }
+  }
+
+  // Nothing collected: no file, which the reader would refuse anyway; the gap report says why (design §5.15).
+  if (!summary.some((entry) => entry.status === "collected" && entry.packages > 0)) {
+    // The last run's file goes too: it would pass for this run's (Codex, K3 round 5).
+    rmSync(path.join(root, ".deployed-stack-sbom", "out", `${recordName(instance)}.cdx.json`), { force: true });
+    rmSync(path.join(root, ".deployed-stack-sbom", "out", `${recordName(instance)}.build.json`), { force: true });
+    const shown = redacted(summary);
+    console.log(json ? JSON.stringify({ file: null, units: shown }, null, 2) : ["No file written: no part was collected.", ...shown.map((entry) => `  - ${plain(entry.unit)}: ${entry.status === "collected" ? "no packages" : `not collected (${entry.code}): ${plain(entry.reason)}`}`), "", "Offer the gap report: node scripts/gap-report.mjs <repository> --instance <name>"].join("\n"));
+    process.exitCode = 1;
+    return;
+  }
+  const rootProperties = [];
+  if (instance.environment) rootProperties.push(prop("environment", instance.environment));
+  // Only on the person's yes (design §5.4, question 9; guide §4.4).
+  if (instance.data_kinds_in_file === true && Array.isArray(instance.data_kinds)) {
+    for (const entry of instance.data_kinds) rootProperties.push(prop("data_kinds", entry.kind === "none" ? "none" : `${entry.kind}:${entry.where}`));
+  }
+  const document = {
+    bomFormat: "CycloneDX",
+    specVersion: "1.6",
+    serialNumber: `urn:uuid:${randomUUID()}`,
+    version: 1,
+    metadata: {
+      // When the parts were read, not when the file was written (guide §6.6 step 7).
+      timestamp: collection.at,
+      tools: { components: [{ type: "application", name: "deployed-stack-sbom" }, ...(collection.syft ? [{ type: "application", name: "syft", version: collection.syft }] : [])] },
+      component: { "bom-ref": instance.bom_ref, type: "application", name: instance.address ?? instance.name, ...(rootProperties.length > 0 ? { properties: rootProperties } : {}) },
+    },
+    components: units,
+    dependencies,
+  };
+  // The file and, beside it, what it was built from: the collection's id and the file's hash, which upload.mjs checks (Codex, K5 round 1).
+  const text = `${JSON.stringify(document, null, 2)}\n`;
+  let target;
+  try {
+    target = writeInside(root, ["out", `${recordName(instance)}.cdx.json`], text);
+    writeInside(root, ["out", `${recordName(instance)}.build.json`], `${JSON.stringify({ collection: collection.id, probe_at: collection.probe_at, answers: answersKey(instance), sha256: createHash("sha256").update(text).digest("hex") }, null, 2)}\n`);
+  } catch (error) {
+    fail(plain(error instanceof Error ? error.message : error));
+  }
+  const shown = redacted(summary);
+  const relative = path.relative(root, target);
+  if (json) console.log(JSON.stringify({ file: relative, units: shown }, null, 2));
+  else {
+    const lines = [`Wrote ${plain(relative)}:`];
+    for (const entry of shown) {
+      lines.push(entry.status === "collected" ? `  - ${plain(entry.unit)}: ${entry.packages} packages` : `  - ${plain(entry.unit)}: not collected (${entry.code}): ${plain(entry.reason)}`);
+      for (const note of entry.notes ?? []) lines.push(`      ${plain(note)}`);
+    }
+    lines.push("", "Next: run scripts/check.mjs and scripts/privacy.mjs on this file.");
+    console.log(lines.join("\n"));
+  }
+}
+
+main(process.argv.slice(2));

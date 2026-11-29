@@ -1,0 +1,207 @@
+# deployed-stack-sbom
+
+An agent skill that checks a CycloneDX SBOM (software bill of materials)
+before you upload it to [AppSec Watch](https://cybershieldstudio.com) by
+CyberShield Studio.
+
+## What works today
+
+**Describe your stack.** Ask your coding agent to make an SBOM of your
+deployed stack. The skill reads your repository's files (Compose files,
+Dockerfiles, lockfiles, platform files) and proposes the parts: a host, its
+containers, the application. It asks you what no file can say: where each
+part runs, whether the internet can reach each container and application,
+and whether you build each image.
+It saves your answers in `.deployed-stack-sbom/stack.json` in your
+repository. The next run reuses them and asks only what is still open, or
+what changed in the repository. It never reads a `.env` file or the
+value of an environment variable.
+
+**Check each part.** With your approval of a printed command list, the skill
+runs fixed, read-only probes here and over your own ssh: the host's release
+and package database, whether Docker runs without `sudo`, which containers
+run and whether their images have a registry digest. No `sudo`, nothing
+written on the host. It then says, for each part, whether it can be
+collected, and why not. For a part it cannot collect, it writes a short gap
+report in coarse terms (no names, no addresses) that you may email to us,
+or not.
+
+**Check a file.** Give your coding agent the path of a CycloneDX JSON file,
+and ask it to check the file. The skill runs two scripts on your machine and
+shows you:
+
+- whether AppSec Watch would accept the file, and why not when it would not;
+- the units in the file (hosts, container images, applications), with their
+  operating system and package count;
+- which packages AppSec Watch will compare against its advisories, and which
+  it will not;
+- any private data in the file: private IP addresses, internal host names and
+  values that look like secrets. The scripts give the place in the file and
+  the kind of thing found, never the value.
+
+The check is the AppSec Watch reader itself, bundled into
+`scripts/reader.mjs`. The answer on your machine is the answer the upload
+gives. A file over 4 MB is first made smaller the way the upload makes it
+smaller, so the counts are the same.
+
+The scripts send no inventory and no telemetry anywhere, and the skill
+installs nothing. To collect containers, Syft reads each image from its
+registry; that is the only download.
+
+**Collect the hosts and containers, and make the file.** With the same
+approval, the skill lists each host's own packages from its package database
+(dpkg, apk or rpm) with its release, kernel and, on Amazon Linux 2023, its
+dnf update settings. It asks each host which images its containers run, then
+Syft, on your machine, reads each image from its registry by the digest that
+runs, with the registry login your machine already holds. It merges everything into one
+CycloneDX file, with each part's facts (exposure, who builds the image, the
+image's base, its start command), then checks it as above. A part it could
+not collect is in the file as "not collected", with the reason.
+
+**Upload it, if you want.** With your yes, and a token you set in your own
+shell (`APPSEC_WATCH_TOKEN`; make it "Upload only" on the AppSec Watch
+page, since the skill only uploads), the skill uploads the file to AppSec Watch: as a
+new asset the first time, as an update of that asset after. It does not
+send a file with privacy hits you have not looked at, or one that lost the
+packages of a part the last upload had, unless you say so. Without a token,
+you keep the file: it is plain CycloneDX, for any tool that reads it.
+
+An application on a platform (Vercel, Netlify and the like) is read from its
+npm or pnpm lockfile at the commit the platform serves, and an image that
+compiles its npm packages into its own files gets its lockfile's packages
+too.
+
+For an image you build, the file also says which layers came from its base
+image and which from a step of your Dockerfile, and which layer added each
+package. AppSec Watch then says whether a fix is a new base image or a
+change to your own step. The skill writes these facts only when the image's
+history matches your Dockerfile at the commit that built it. It reads the
+base image's config from its registry with `docker buildx imagetools
+inspect` (nothing is pulled), to check that the base has no `ONBUILD`
+steps and that its layers are your image's first layers. Without Docker
+here, the file has no layer facts and says why. When the base's tag names
+a newer build than the one your image was built on, the file has no layer
+facts until you rebuild the image.
+
+## What does not work yet
+
+Lockfiles other than npm's and pnpm's, and images built on the host with
+no registry digest.
+
+## Repeat after a deploy
+
+After a first run with the skill, one line at the end of your own deploy
+script keeps the file current:
+
+```bash
+sh <path to the skill>/assets/deploy-hook.sh <repository> --instance <name>
+```
+
+It runs every step from your saved answers, with the command list you
+approved, and asks nothing. It uploads only when you saved "do not ask
+before each upload" (`stop_before_upload: false`), with
+`APPSEC_WATCH_TOKEN` set where the deploy runs: make that token "Upload
+only". It stops, and keeps the file, when the list changed with a new
+version of the skill, when the privacy check finds something, or when a
+part the last upload held has no packages now: each of those needs you. It
+never fails the deploy. For an application on a platform, add
+`--commit <unit>=<commit>` with the commit the deploy serves. The same line
+in cron or launchd catches the host's own package updates between deploys.
+`assets/github-action.yml` is the same for an application alone, on a push
+to the production branch.
+
+## Requirements
+
+Node.js 24 or later. The scripts use Node's standard library only. To
+collect containers: [Syft](https://github.com/anchore/syft) 1.55.0 or newer
+on your machine, ssh to each host with your own configuration, and a login
+to each private registry the images come from. For the layer facts of an
+image you build: Docker with buildx on your machine (optional).
+
+## Install
+
+The skill is a plain folder. Copy or link this folder into the skills folder
+of your coding agent:
+
+| Agent | Folder for all projects |
+|---|---|
+| Claude Code | `~/.claude/skills/deployed-stack-sbom/` |
+| Codex | `~/.codex/skills/deployed-stack-sbom/` |
+| Antigravity | `~/.gemini/config/skills/deployed-stack-sbom/` |
+| OpenCode | `~/.config/opencode/skills/deployed-stack-sbom/` (it also reads `~/.claude/skills/`) |
+
+For example, for Claude Code:
+
+```bash
+cp -R deployed-stack-sbom ~/.claude/skills/
+```
+
+Then start a new session and ask: "check this SBOM file: <path>".
+
+## Run the scripts yourself
+
+From this folder:
+
+```bash
+node scripts/detect.mjs <repository>     # what does the repository say runs?
+node scripts/answers.mjs show <repository>
+node scripts/answers.mjs save <repository> --from <draft.json>
+node scripts/probe.mjs <repository> --instance <name> --dry-run
+node scripts/probe.mjs <repository> --instance <name> --approved <hash>
+node scripts/gap-report.mjs <repository> --instance <name>
+node scripts/collect.mjs <repository> --instance <name> --approved <hash>
+node scripts/build.mjs <repository> --instance <name>
+node scripts/upload.mjs <repository> --instance <name> --yes
+node scripts/check.mjs <file>            # would AppSec Watch accept it?
+node scripts/privacy.mjs <file>          # does it carry private data?
+node scripts/privacy.mjs <file> --write-minimised <new-file>
+```
+
+Each script takes `--json` for output another script can read.
+
+| Script | 0 | 1 | 2 |
+|---|---|---|---|
+| `detect.mjs` | something found | nothing found | usage or read error |
+| `answers.mjs` | shown or saved | none saved, saved answers not valid, or the draft refused | usage or read error |
+| `probe.mjs` | every part supported, nothing left to check | a part not supported, supported in part, or provisional (a check runs only when collecting) | usage error, list not approved, or no saved answers |
+| `gap-report.mjs` | written | every part supported: nothing to report | usage error, or no probe record |
+| `collect.mjs` | every host and container collected | a host or a container not collected | usage error, list not approved, or no current probe |
+| `build.mjs` | written | nothing collected: no file, offer the gap report | usage error, or no current collection |
+| `upload.mjs` | accepted | not sent (no token, privacy hits, a part lost) or refused | usage error, or no current file |
+| `repeat.mjs` | built, and uploaded when the saved answers say so | stopped: the list changed, or a step stopped | usage error |
+| `check.mjs` | accepted | refused | usage or read error |
+| `privacy.mjs` | nothing found | something found | usage or read error |
+
+## Files
+
+| File | What it is |
+|---|---|
+| `SKILL.md` | The instructions the agent follows |
+| `scripts/detect.mjs` | Reads the repository and proposes the parts of the stack |
+| `scripts/answers.mjs` | Shows and saves your answers |
+| `scripts/questions.mjs` | The values each answer may take |
+| `scripts/probe.mjs` | Runs the approved probes and prints the plan |
+| `scripts/host-script.mjs` | The fixed script each host runs, and the approved list's hash |
+| `scripts/capability.mjs` | Decides, from the probe facts and `routes.json`, what can be collected |
+| `scripts/gap-report.mjs` | Writes the gap report |
+| `scripts/collect.mjs` | Collects each host's own packages, and the containers: their facts on each host, their images by Syft here |
+| `scripts/host-packages.mjs` | The fixed script that lists a host's packages, and their package URLs |
+| `scripts/lockfile.mjs` | The production closure of an npm or pnpm lockfile |
+| `scripts/layers.mjs` | Which layers of an image you build are its base's, and which layer added each package |
+| `scripts/build.mjs` | Makes the SBOM file from what was collected |
+| `scripts/upload.mjs` | Uploads it to AppSec Watch, with your token and your yes |
+| `scripts/repeat.mjs` | Every step again, from your saved answers: the repeat after a deploy |
+| `assets/deploy-hook.sh`, `assets/github-action.yml` | The repeat, for the end of your deploy script, and for a GitHub Actions workflow |
+| `scripts/session.mjs`, `files.mjs`, `dockerfile.mjs` | What the scripts share: the approval and the ssh run, the writer, the Dockerfile reader |
+| `routes.json` | The support matrix: each kind of part, its route and its probes |
+| `scripts/check.mjs` | The check |
+| `scripts/privacy.mjs` | The privacy check |
+| `scripts/private-values.mjs` | What a private value looks like: used by both scripts |
+| `scripts/reader.mjs` | The AppSec Watch reader, generated. Do not edit |
+| `references/coverage.md` | What AppSec Watch compares today, generated. Do not edit |
+| `references/privacy.md` | What the privacy check looks for |
+| `references/questions.md` | The questions the agent asks, and the values of each answer |
+
+## Licence
+
+Apache-2.0. See `LICENSE`.

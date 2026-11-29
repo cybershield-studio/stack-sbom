@@ -1,0 +1,56 @@
+# The repeat for an application unit alone (deployed-stack-sbom skill design
+# §5.13): on a push to the production branch, the application's packages
+# from its lockfile at the pushed commit, uploaded to AppSec Watch.
+#
+# Limit: it knows the pushed commit, not the one the platform serves. A
+# build that fails, or a deploy that waits for a person, leaves the file
+# ahead of what runs. Use deploy-hook.sh where the deploy itself runs when
+# you can.
+#
+# Set up, once:
+#   1. Copy this file to .github/workflows/deployed-stack-sbom.yml, and the
+#      skill's folder into the repository (here: skills/deployed-stack-sbom).
+#   2. Commit .deployed-stack-sbom/stack.json with an instance that holds
+#      application units only, and stop_before_upload: false. It names no
+#      host.
+#   3. Run `node scripts/probe.mjs <repository> --instance <name> --dry-run`
+#      on your machine, read the command list, and save its hash as the
+#      repository variable DEPLOYED_STACK_SBOM_APPROVED.
+#   4. Make an "Upload only" token on the AppSec Watch page, and save it as
+#      the repository secret APPSEC_WATCH_TOKEN.
+#   5. Set INSTANCE and UNIT below.
+
+name: deployed-stack-sbom
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  INSTANCE: example.com   # the saved instance's name
+  UNIT: web               # the application unit whose commit is the pushed one
+
+jobs:
+  sbom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The whole history: the lockfile is read at the commit with git show.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Make and upload the SBOM
+        env:
+          APPSEC_WATCH_TOKEN: ${{ secrets.APPSEC_WATCH_TOKEN }}
+          APPROVED: ${{ vars.DEPLOYED_STACK_SBOM_APPROVED }}
+        # A failure warns and does not fail the push's other jobs.
+        continue-on-error: true
+        run: >
+          node skills/deployed-stack-sbom/scripts/repeat.mjs "$GITHUB_WORKSPACE"
+          --instance "$INSTANCE" --approved "$APPROVED" --commit "$UNIT=$GITHUB_SHA"
