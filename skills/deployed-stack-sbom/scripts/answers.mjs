@@ -5,7 +5,7 @@
  * instance, so that a later run asks nothing.
  *
  *   node scripts/answers.mjs show <repository> [--json]
- *   node scripts/answers.mjs save <repository> --from <draft.json> [--json]
+ *   node scripts/answers.mjs save <repository> --from <draft.json> [--expect <hash>] [--json]
  *
  * `save` reads a draft of one app instance's answers, checks every value
  * against the fixed lists below, and writes it into stack.json. It keeps the
@@ -13,6 +13,10 @@
  * file has the same identities and the upload's diff stays true (design §6,
  * §11 item 4). It writes nothing else, and nothing outside
  * `.deployed-stack-sbom/`.
+ *
+ * `--expect` is for a script that read the instance and saves later: the
+ * save is refused when the saved instance is no longer the one it read
+ * (session.mjs instanceHash), so it never writes over a newer answer.
  *
  * No secret, no address (design §5.5): a value the privacy check flags is
  * refused, and an ssh alias must be a name from the person's ~/.ssh/config.
@@ -24,12 +28,13 @@
  */
 
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { writeInside } from "./files.mjs";
+import { takeLock, writeInside } from "./files.mjs";
 import path from "node:path";
 import { privateKinds } from "./private-values.mjs";
 import { UNIT_QUESTIONS, VALUES } from "./questions.mjs";
+import { instanceHash, isWatchAddress } from "./session.mjs";
 
-const USAGE = "Usage: node scripts/answers.mjs show <repository> [--json]\n       node scripts/answers.mjs save <repository> --from <draft.json> [--json]";
+const USAGE = "Usage: node scripts/answers.mjs show <repository> [--json]\n       node scripts/answers.mjs save <repository> --from <draft.json> [--expect <hash>] [--json]";
 const VERSION = 1;
 const FOLDER = ".deployed-stack-sbom";
 const FILE = "stack.json";
@@ -72,7 +77,7 @@ const KEYS = {
   data_kind: ["kind", "where"],
   unit: ["name", "kind", "bom_ref", "where", "exposure", "image_source", "approved_commands", "compose_project", "folder", "dockerfile", "commit", "lockfile", "dev_shipped"],
 };
-const ALL_KEYS = new Set([...Object.values(KEYS).flat(), "new", "label", "id", "here", "ssh_alias", "ssh_host", "host", "platform"]);
+const ALL_KEYS = new Set([...Object.values(KEYS).flat(), "new", "label", "id", "watch_url", "here", "ssh_alias", "ssh_host", "host", "platform"]);
 
 /** Checks one draft of one app instance. Returns the clean instance, or the problems. */
 function validate(draft) {
@@ -112,8 +117,10 @@ function validate(draft) {
   }
   if (instance.asset !== undefined && instance.asset !== null) {
     const asset = instance.asset;
-    need(oneShape(asset, [["new", "label"], ["id"]]) && ((asset.new === true && typeof asset.label === "string" && asset.label.trim() !== "") || (typeof asset.id === "string" && asset.id.trim() !== "")),
-      "instance.asset must be { \"new\": true, \"label\": … } or { \"id\": … }, or null");
+    // An id is valid at one AppSec Watch address (K13); one saved before K13 has none.
+    need(oneShape(asset, [["new", "label"], ["id"], ["id", "watch_url"]]) && ((asset.new === true && typeof asset.label === "string" && asset.label.trim() !== "")
+      || (typeof asset.id === "string" && asset.id.trim() !== "" && (asset.watch_url === undefined || isWatchAddress(asset.watch_url)))),
+      "instance.asset must be { \"new\": true, \"label\": … } or { \"id\": …, \"watch_url\": <the AppSec Watch address, https, no trailing slash> }, or null");
   }
   for (const flag of ["environment_asked", "data_kinds_asked", "stop_before_upload"]) {
     if (instance[flag] !== undefined) need(typeof instance[flag] === "boolean", `instance.${flag} must be true or false`);
@@ -324,7 +331,7 @@ function describe(instance) {
   const kinds = instance.data_kinds?.map((entry) => (entry.where ? `${entry.kind} (${entry.where})` : entry.kind)).join(", ");
   const inFile = instance.data_kinds_in_file === true ? ", written in the file" : instance.data_kinds_in_file === false ? ", kept here only" : ", in the file or not: not asked";
   lines.push(`  Data kinds: ${kinds ?? (instance.data_kinds_asked ? "not given" : "not asked")}${kinds ? inFile : ""}`);
-  lines.push(`  Asset: ${instance.asset ? (instance.asset.new ? `new, "${plain(instance.asset.label)}"` : `update ${plain(instance.asset.id)}`) : "not asked"}`);
+  lines.push(`  Asset: ${instance.asset ? (instance.asset.new ? `new, "${plain(instance.asset.label)}"` : `update ${plain(instance.asset.id)}${instance.asset.watch_url ? ` at ${plain(instance.asset.watch_url)}` : ", address not saved"}`) : "not asked"}`);
   lines.push(`  Stop before upload: ${instance.stop_before_upload ? "yes" : "no"}`);
   for (const unit of instance.units) {
     const where = unit.where ? (unit.where.here ? "this machine" : unit.where.ssh_alias ? `ssh ${unit.where.ssh_alias}` : unit.where.ssh_host ? `ssh ${unit.where.ssh_host}` : unit.where.host ? `on ${unit.where.host}` : unit.where.platform) : "where not asked";
@@ -379,7 +386,7 @@ function known(instance) {
   const pick = (value, keys) => (isObject(value) ? Object.fromEntries(keys.filter((key) => value[key] !== undefined).map((key) => [key, value[key]])) : value);
   const out = pick(instance, ["name", "bom_ref", ...INSTANCE_FIELDS, "units"]);
   if (Array.isArray(out.data_kinds)) out.data_kinds = out.data_kinds.map((entry) => pick(entry, ["kind", "where"]));
-  if (isObject(out.asset)) out.asset = pick(out.asset, ["new", "label", "id"]);
+  if (isObject(out.asset)) out.asset = pick(out.asset, ["new", "label", "id", "watch_url"]);
   if (Array.isArray(out.units)) {
     out.units = out.units.map((unit) => {
       const kept = pick(unit, ["name", "kind", "bom_ref", ...UNIT_FIELDS]);
@@ -407,6 +414,18 @@ function describeShown(instance) {
     return [`App instance: ${plain(instance.name ?? "unnamed")}: the saved answers are not valid. Fix them by saving a new draft:`, ...instance.problems.map((problem) => `  - ${plain(problem)}`)].join("\n");
   }
   return describe(instance);
+}
+
+/** The lock on stack.json, waited for up to 30 seconds. */
+function takeLockOrFail(root) {
+  let release;
+  try {
+    release = takeLock(root, FILE, { waitMs: 30_000 });
+  } catch (error) {
+    fail(plain(error instanceof Error ? error.message : error));
+  }
+  if (!release) fail(`Another run is saving ${FOLDER}/${FILE}; nothing was saved. Try again when it ends.`);
+  return release;
 }
 
 function repositoryFile(argument) {
@@ -445,23 +464,36 @@ function main(argv) {
     return;
   }
 
-  if (command !== "save" || options[0] !== "--from" || !options[1] || options.length !== 2) fail(USAGE);
+  if (command !== "save" || options[0] !== "--from" || !options[1]) fail(USAGE);
+  if (!(options.length === 2 || (options.length === 4 && options[2] === "--expect" && /^[0-9a-f]{64}$/.test(options[3])))) fail(USAGE);
+  const expect = options[3] ?? null;
   let draft;
   try {
     draft = JSON.parse(readFileSync(options[1], "utf8"));
   } catch (error) {
     fail(`Cannot read the draft ${plain(options[1])}: ${plain(error instanceof Error ? error.message : error)}`);
   }
-  const stack = readStack(file);
   // A bom-ref in the draft is refused before the saved answers fill it in.
   const own = validate(draft).problems.filter((problem) => problem.includes("bom_ref"));
-  const { instance, problems } = own.length > 0 ? { instance: null, problems: own } : validate(filled(draft, stack));
-  if (!instance) {
+  const checked = (stack) => (own.length > 0 ? { instance: null, problems: own } : validate(filled(draft, stack)));
+  const refuse = (problems) => {
     const shown = redacted(problems);
     console.log(json ? JSON.stringify({ saved: false, problems: shown }, null, 2) : ["The draft was not saved:", ...shown.map((problem) => `  - ${plain(problem)}`)].join("\n"));
     process.exitCode = 1;
-    return;
+  };
+  // A refused draft takes no lock: the lock makes the folder, and a refusal writes nothing.
+  const first = checked(readStack(file));
+  if (!first.instance) return refuse(first.problems);
+  // Then read, merged and written under one lock: two runs saving at once would lose one of the saves (K13).
+  const release = takeLockOrFail(root);
+  process.on("exit", release);
+  const stack = readStack(file);
+  if (expect) {
+    const current = (stack?.instances ?? []).find((entry) => entry?.name === draft?.instance?.name);
+    if (!current || instanceHash(current) !== expect) return refuse(["the saved answers of this app instance changed after they were read: nothing was written over them"]);
   }
+  const { instance, problems } = checked(stack);
+  if (!instance) return refuse(problems);
   const { saved, ...next } = merge(stack, instance);
   // Written whole, then renamed into place, through real folders only (files.mjs).
   try {

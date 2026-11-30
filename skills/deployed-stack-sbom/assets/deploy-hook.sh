@@ -11,7 +11,11 @@
 # answers and with the command list you approved. It runs where the deploy
 # runs, with the access the deploy already has: Node.js 24 or later and Syft,
 # ssh to each host, the registry login, and APPSEC_WATCH_TOKEN in the
-# environment (an "Upload only" token is enough).
+# environment (an "Upload only" token is enough), with APPSEC_WATCH_URL when
+# the asset is not in the production AppSec Watch.
+#
+# With several app instances in one repository, name the one this deploy
+# serves. On a schedule, --all in place of --instance repeats each of them.
 #
 # A failure never fails the deploy: it prints why, and the script exits 0.
 # The same line on a schedule (cron, launchd) catches the host's own package

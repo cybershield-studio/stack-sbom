@@ -6,7 +6,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { FOLDER } from "./files.mjs";
@@ -35,6 +35,48 @@ export function redacted(value) {
   if (Array.isArray(value)) return value.map(redacted);
   if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, redacted(inner)]));
   return value;
+}
+
+/** Where AppSec Watch is when `APPSEC_WATCH_URL` is not set. */
+export const DEFAULT_WATCH_URL = "https://cybershieldstudio.com";
+
+/**
+ * An AppSec Watch address as one text, so that two spellings of one address
+ * compare equal: https (http on this machine only, for a test), no user, no
+ * query, no trailing slash. Null for any other value. A saved asset id is
+ * valid at this address only (K13).
+ */
+export function watchAddress(value) {
+  let url;
+  try {
+    url = new URL(String(value));
+  } catch {
+    return null;
+  }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.username || url.password || url.search || url.hash) return null;
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return null;
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+}
+
+/** A saved address: a string in the one form watchAddress gives (null is none, not an address: Codex, K13 round 4). */
+export function isWatchAddress(value) {
+  return typeof value === "string" && watchAddress(value) === value;
+}
+
+/** One saved app instance as read: a save given this hash writes only over the same answers (Codex, K13 round 5). */
+export function instanceHash(instance) {
+  return createHash("sha256").update(JSON.stringify(instance)).digest("hex");
+}
+
+/** The names of the saved app instances, in the file's order, null for an entry with no name; none when it does not read. */
+export function instanceNames(root) {
+  try {
+    const stack = JSON.parse(readFileSync(path.join(root, FOLDER, "stack.json"), "utf8"));
+    return (Array.isArray(stack?.instances) ? stack.instances : []).map((entry) => (typeof entry?.name === "string" ? entry.name : null));
+  } catch {
+    return [];
+  }
 }
 
 /** The saved app instance by name, or a usage failure that says what to run. */

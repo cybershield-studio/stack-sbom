@@ -102,7 +102,7 @@ A list with another hash is a new list: ask again.
 
 | # | Ask | Values | In the draft |
 |---|---|---|---|
-| 9 | A new asset in AppSec Watch, or an update of an existing one? Asked on the first run only. The person may say they do not know yet. | new, with a label; or an update, with the asset id | `instance.asset`: `{ "new": true, "label": "<label>" }` or `{ "id": "<asset id>" }` |
+| 9 | A new asset in AppSec Watch, or an update of an existing one? Asked on the first run only. The person may say they do not know yet. For a new asset, propose the label `<repository name>-<environment>`, all lower case, for example `cybershieldstudio-staging` (owner, 2026-11-29); when the environment is `other` or skipped, propose `<repository name>-<instance name>`, lower case. | new, with a label; or an update, with the asset id and the AppSec Watch address it is at (`APPSEC_WATCH_URL`; production when unset) | `instance.asset`: `{ "new": true, "label": "<label>" }` or `{ "id": "<asset id>", "watch_url": "<address>" }`, the address as `https://host`, no trailing slash |
 | 10 | Stop and ask before each upload? Default yes. Ask only when the person wants uploads without a question, such as from a deploy script. | yes or no | `instance.stop_before_upload` |
 
 ## Saving

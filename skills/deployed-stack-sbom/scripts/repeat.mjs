@@ -5,7 +5,14 @@
  * the saved answers, with no question asked.
  *
  *   node scripts/repeat.mjs <repository> --instance <name> [--approved <hash>] [--commit <unit>=<commit>]… [--json]
+ *   node scripts/repeat.mjs <repository> --all [--approved <hash>] [--json]
  *
+ * - `--all` repeats every saved app instance, one after the other (K13).
+ *   One that stops does not stop the rest; each has its own result. It takes
+ *   no `--commit`: a commit belongs to one instance's deploy.
+ * - Two repeats of one instance never run at once: the second stops and
+ *   says so. Repeats of different instances may run together; their files
+ *   are apart, and stack.json is saved under a lock.
  * - The command list must be the one the person approved: the hash every
  *   host saved as `approved_commands`. `--approved` counts only for an
  *   instance with no host, which has nowhere to save it; it never stands in
@@ -31,22 +38,23 @@ import { rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { commandList } from "./host-script.mjs";
-import { fail, hostLabel, hostsOf, loadInstance, plain, recordName } from "./session.mjs";
-import { FOLDER, writeInside } from "./files.mjs";
+import { fail, hostLabel, hostsOf, instanceHash, instanceNames, loadInstance, plain, recordName } from "./session.mjs";
+import { FOLDER, takeLock, writeInside } from "./files.mjs";
 
-const USAGE = "Usage: node scripts/repeat.mjs <repository> --instance <name> [--approved <hash>] [--commit <unit>=<commit>]... [--json]";
+const USAGE = "Usage: node scripts/repeat.mjs <repository> --instance <name> [--approved <hash>] [--commit <unit>=<commit>]... [--json]\n       node scripts/repeat.mjs <repository> --all [--approved <hash>] [--json]";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const COMMIT = /^[0-9a-f]{7,40}$/;
 
 /** One script of the skill, its exit code and what it printed. */
-function step(script, args) {
-  const result = spawnSync(process.execPath, [path.join(HERE, script), ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60 * 1000 });
+function step(script, args, timeout = 30 * 60 * 1000) {
+  const result = spawnSync(process.execPath, [path.join(HERE, script), ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout });
   return { status: result.status ?? 2, output: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };
 }
 
 function parse(argv) {
   const json = argv.includes("--json");
-  const rest = argv.filter((arg) => arg !== "--json");
+  const all = argv.includes("--all");
+  const rest = argv.filter((arg) => arg !== "--json" && arg !== "--all");
   const take = (flag) => {
     const values = [];
     for (let at = rest.indexOf(flag); at !== -1; at = rest.indexOf(flag)) {
@@ -66,14 +74,42 @@ function parse(argv) {
     if (at < 1 || !COMMIT.test(commit)) fail(`${USAGE}\n--commit takes <unit>=<commit>, the commit as 7 to 40 hex digits.`);
     return { unit, commit };
   });
-  if (!name || more.length > 0 || approved.length > 1 || rest.length !== 1) fail(USAGE);
+  if (all ? name || commits.length > 0 : !name || more.length > 0) fail(USAGE);
+  if (approved.length > 1 || rest.length !== 1) fail(USAGE);
   // One commit for each unit: two would save one and report both (Codex, K8 round 2).
   if (new Set(commits.map((entry) => entry.unit)).size !== commits.length) fail(`${USAGE}\n--commit names a unit twice.`);
-  return { root: path.resolve(rest[0]), name, approved: approved[0] ?? null, commits, json };
+  return { root: path.resolve(rest[0]), name, all, approved: approved[0] ?? null, commits, json };
+}
+
+/** Every saved instance, each in a run of its own: what one does cannot change how the next one runs. */
+function repeatAll(root, approved, json) {
+  const names = instanceNames(root);
+  if (names.length === 0) fail(`No saved app instance in ${FOLDER}/stack.json: run the skill with the person first.`);
+  // "All" must be all: an entry with no name would be left out and the run still say done (Codex, K13 round 3).
+  if (names.includes(null)) fail(`An app instance in ${FOLDER}/stack.json has no name: run scripts/answers.mjs show, and fix it with the person. Nothing was run.`);
+  const runs = names.map((name) => {
+    const args = [root, "--instance", name, ...(approved ? ["--approved", approved] : []), ...(json ? ["--json"] : [])];
+    // An instance's run is six steps of 30 minutes at most: its limit is above their sum.
+    const result = step("repeat.mjs", args, 4 * 60 * 60 * 1000);
+    let parsed = null;
+    if (json) {
+      try {
+        parsed = JSON.parse(result.output);
+      } catch {
+        parsed = null;
+      }
+    }
+    return { name, status: result.status, output: result.output, parsed };
+  });
+  const failed = runs.filter((entry) => entry.status !== 0);
+  if (json) console.log(JSON.stringify({ instances: runs.map((entry) => entry.parsed ?? { instance: entry.name, result: entry.output, code: entry.status }), code: failed.length > 0 ? 1 : 0 }, null, 2));
+  else console.log([...runs.map((entry) => entry.output), `${runs.length - failed.length} of ${runs.length} app instance(s) done.${failed.length > 0 ? ` Not done: ${failed.map((entry) => plain(entry.name)).join(", ")}.` : ""}`].join("\n\n"));
+  process.exitCode = failed.length > 0 ? 1 : 0;
 }
 
 function main(argv) {
-  const { root, name, approved, commits, json } = parse(argv);
+  const { root, name, all, approved, commits, json } = parse(argv);
+  if (all) return repeatAll(root, approved, json);
   const steps = [];
   const finish = (code, message) => {
     if (json) console.log(JSON.stringify({ instance: name, steps, result: message, code }, null, 2));
@@ -82,6 +118,16 @@ function main(argv) {
   };
 
   let instance = loadInstance(root, name);
+  // One repeat of an instance at a time: a second would write the same probe, parts and file (K13).
+  let release;
+  try {
+    release = takeLock(root, `.repeat-${recordName(instance)}`, { waitMs: 2_000 });
+  } catch (error) {
+    return finish(1, `Stopped: ${plain(error instanceof Error ? error.message : error)}`);
+  }
+  // A pid the system gave again to another program keeps the lock: the person removes it (Codex, K13 round 5).
+  if (!release) return finish(1, `Stopped: another repeat of this app instance is running. Nothing was changed. If none runs, remove ${FOLDER}/.repeat-${recordName(instance)}.*.lock and repeat again.`);
+  process.on("exit", release);
   const hosts = hostsOf(instance);
   const list = commandList(hosts.map(hostLabel));
   // Every host saved this list's hash; only an instance with no host to save it on takes it from the caller.
@@ -101,7 +147,7 @@ function main(argv) {
     // A name of its own, so it never replaces a draft the person keeps there (Codex, K8 round 3).
     const draft = `.repeat-${recordName(instance)}-${randomBytes(8).toString("hex")}.draft.json`;
     writeInside(root, [draft], JSON.stringify({ instance: { name: instance.name, units } }));
-    const result = step("answers.mjs", ["save", root, "--from", path.join(root, FOLDER, draft)]);
+    const result = step("answers.mjs", ["save", root, "--from", path.join(root, FOLDER, draft), "--expect", instanceHash(instance)]);
     rmSync(path.join(root, FOLDER, draft), { force: true });
     if (result.status !== 0) return finish(1, `Stopped: the commit was not saved.\n${result.output}`);
     steps.push({ step: "commit", result: commits.map((entry) => `${plain(entry.unit)} at ${entry.commit}`).join(", ") });

@@ -11,7 +11,7 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export const FOLDER = ".deployed-stack-sbom";
@@ -21,7 +21,7 @@ export const FOLDER = ".deployed-stack-sbom";
  * and a team shares it). The probe and collection records and the built file
  * name hosts, images and registries; the gap report is the person's to send.
  */
-const IGNORED = ["probes/", "parts/", "out/", "uploads/", "gap-report.txt", "*.draft.json", ".*.tmp"];
+const IGNORED = ["probes/", "parts/", "out/", "uploads/", "gap-report.txt", "*.draft.json", ".*.tmp", "*.lock"];
 
 /**
  * The folder `<root>/.deployed-stack-sbom/<...folders>`, made when missing,
@@ -32,21 +32,39 @@ export function folderInside(root, folders) {
   let current = root;
   for (const folder of [FOLDER, ...folders]) {
     current = path.join(current, folder);
-    if (existsSync(current) || isLink(current)) {
-      if (isLink(current) || !lstatSync(current).isDirectory()) throw new Error(`${path.relative(root, current)} is not a folder; nothing was written.`);
-    } else mkdirSync(current);
+    // Two runs may make it at once: the one that loses finds it made, and checks it as any found folder (K13).
+    if (!existsSync(current) && !isLink(current)) {
+      try {
+        mkdirSync(current);
+      } catch (error) {
+        if (error?.code !== "EEXIST") throw error;
+      }
+    }
+    if (isLink(current) || !lstatSync(current).isDirectory()) throw new Error(`${path.relative(root, current)} is not a folder; nothing was written.`);
   }
   // Written the first time, and given any line a later version adds: a folder from before `uploads/` gets it too (Codex, K5 round 5).
   const ignore = path.join(root, FOLDER, ".gitignore");
   // Git does not read a link as ignore rules: the private records would be committable (Codex, K5 round 6).
   if (isLink(ignore)) throw new Error(`${path.relative(root, ignore)} is a link; make it a plain file. Nothing was written.`);
-  {
-    const present = existsSync(ignore) ? readFileSync(ignore, "utf8").split(/\r?\n/) : null;
-    if (present === null) writeFileSync(ignore, `${IGNORED.join("\n")}\n`, { flag: "wx" });
-    else {
-      const missing = IGNORED.filter((line) => !present.includes(line));
-      if (missing.length > 0) appendFileSync(ignore, `${present.at(-1) === "" ? "" : "\n"}${missing.join("\n")}\n`);
+  // Made whole, then linked in place: a run at the same moment never reads it half written (K13).
+  let made = false;
+  if (!existsSync(ignore)) {
+    const draft = path.join(root, FOLDER, `.gitignore.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
+    writeFileSync(draft, `${IGNORED.join("\n")}\n`, { flag: "wx" });
+    try {
+      linkSync(draft, ignore);
+      made = true;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+    } finally {
+      rmSync(draft, { force: true });
     }
+  }
+  if (!made) {
+    if (isLink(ignore)) throw new Error(`${path.relative(root, ignore)} is a link; make it a plain file. Nothing was written.`);
+    const present = readFileSync(ignore, "utf8").split(/\r?\n/);
+    const missing = IGNORED.filter((line) => !present.includes(line));
+    if (missing.length > 0) appendFileSync(ignore, `${present.at(-1) === "" ? "" : "\n"}${missing.join("\n")}\n`);
   }
   return current;
 }
@@ -68,6 +86,51 @@ export function writeInside(root, parts, text) {
     throw error;
   }
   return target;
+}
+
+/**
+ * A lock of one name in `<root>/.deployed-stack-sbom/`, so that two runs on
+ * one machine do not both change what one of them read (K13: several app
+ * instances, repeated at the same time). Waits up to `waitMs`. Returns the
+ * release function, or null when another run holds it.
+ *
+ * Each run makes a file of its own, `<name>.<pid>.<token>.lock`, then lists
+ * the others of the name. It holds the lock when none is left; otherwise it
+ * removes its own and tries again. Of two runs, the later always sees the
+ * earlier one's file, so both cannot hold it. A file whose process is gone
+ * is removed: it can never be a live run's, so no takeover can remove a
+ * live lock (Codex, K13 rounds 1 and 2).
+ */
+export function takeLock(root, name, { waitMs = 0 } = {}) {
+  const folder = folderInside(root, []);
+  const until = Date.now() + waitMs;
+  for (;;) {
+    const mine = `${name}.${process.pid}.${randomBytes(16).toString("hex")}.lock`;
+    writeFileSync(path.join(folder, mine), "", { flag: "wx" });
+    if (liveLocks(folder, name).every((entry) => entry === mine)) return () => rmSync(path.join(folder, mine), { force: true });
+    rmSync(path.join(folder, mine), { force: true });
+    if (Date.now() >= until) return null;
+    // A random pause, so that two runs that met do not meet again.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 + Math.floor(Math.random() * 150));
+  }
+}
+
+/** The lock files of `name` whose process runs; those of a process that is gone are removed. */
+function liveLocks(folder, name) {
+  const live = [];
+  for (const entry of readdirSync(folder)) {
+    if (!entry.startsWith(`${name}.`)) continue;
+    const pid = /^\.([0-9]+)\.[0-9a-f]{32}\.lock$/.exec(entry.slice(name.length))?.[1];
+    if (pid === undefined) continue;
+    try {
+      process.kill(Number(pid), 0);
+      live.push(entry);
+    } catch (error) {
+      if (error?.code === "ESRCH") rmSync(path.join(folder, entry), { force: true });
+      else live.push(entry);
+    }
+  }
+  return live;
 }
 
 function isLink(file) {

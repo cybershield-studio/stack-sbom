@@ -24,9 +24,15 @@
  *   (`--use-saved-asset`, or the answer saved anew). It calls no read route
  *   and never sends `force_source`: a wrong claim is the server's to catch,
  *   and its message is shown as it is.
+ * - A saved asset id belongs to the AppSec Watch address it was made at
+ *   (K13): one repository can send one instance to the staging environment
+ *   and another to production. An id saved for another address stops the
+ *   upload, and the person chooses. An id saved before K13 has no address:
+ *   it is used as before, and this upload saves the address with it.
  *
  * Writes `<repository>/.deployed-stack-sbom/uploads/<instance>.json`: the
- * asset's id, the file's sha256, and the units it held with packages.
+ * asset's id and address, the file's sha256, and the units it held with
+ * packages.
  *
  * Exit: 0 accepted, 1 not sent or refused, 2 a usage error or no current file.
  */
@@ -40,10 +46,9 @@ import { gzipSync } from "node:zlib";
 import { answersKey, partsKey, writeInside } from "./files.mjs";
 import { findPrivate } from "./private-values.mjs";
 import { readAssetInventory } from "./reader.mjs";
-import { fail, loadInstance, plain, recordName, redacted } from "./session.mjs";
+import { DEFAULT_WATCH_URL, fail, loadInstance, plain, recordName, redacted, instanceHash, isWatchAddress, watchAddress } from "./session.mjs";
 
 const USAGE = "Usage: node scripts/upload.mjs <repository> --instance <name> --yes [--privacy-reviewed] [--allow-missing] [--use-saved-asset] [--json]";
-const DEFAULT_URL = "https://cybershieldstudio.com";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** The server scans in the request, for up to 300 seconds (AppSec Watch design §20.5). */
 const TIMEOUT_MS = 330_000;
@@ -59,6 +64,12 @@ const WITHOUT_TOKEN = [
 /** The units of a file that hold packages, by bom-ref, from the reader's own reading. */
 function unitsWithPackages(summary) {
   return summary.units.filter((unit) => unit.packages > 0).map((unit) => unit.ref);
+}
+
+/** The scan's counts in the page's words: `5 Should check, 94 Good to check`. */
+const COUNT_NAMES = { should_check: "Should check", good_to_check: "Good to check", no_fix: "No fix" };
+function countsText(counts) {
+  return Object.entries(counts).map(([key, value]) => `${plain(value)} ${COUNT_NAMES[key] ?? plain(key).replace(/_/g, " ")}`).join(", ");
 }
 
 function readJson(file) {
@@ -120,6 +131,10 @@ async function main(argv) {
   // The person's yes, in this run, unless they saved that no stop is needed.
   if (!flags.has("--yes") && instance.stop_before_upload !== false) fail("Ask the person first. Upload only after their yes, with --yes.");
 
+  // The address first: the saved asset ids are read against it (K13).
+  const watch = watchAddress(process.env.APPSEC_WATCH_URL || DEFAULT_WATCH_URL);
+  if (!watch) fail("APPSEC_WATCH_URL must be an https address with no query (http only for this machine): the token would travel in the clear.");
+
   // No token: nothing will be sent, so the checks that matter only for a send come after this (Codex, K5 round 8).
   if (!token) {
     say({ sent: false, reason: "no token", file: path.relative(root, file) }, `${WITHOUT_TOKEN}\n\nThe file: ${plain(path.relative(root, file))}`);
@@ -143,10 +158,36 @@ async function main(argv) {
   // Units the last upload held with packages and this file holds without (design §12 decision 14).
   const uploadsFile = path.join(root, ".deployed-stack-sbom", "uploads", `${record}.json`);
   // An upload record that exists must read, and be this instance's: one that does not would switch the guard off (Codex, K5 round 1).
-  const last = existsSync(uploadsFile) ? readJson(uploadsFile) : null;
-  if (existsSync(uploadsFile) && !(last && last.instance === instance.name && typeof last.asset_id === "string"
-    && Array.isArray(last.units_with_packages) && last.units_with_packages.every((ref) => typeof ref === "string"))) {
+  // Its address must be one the upload would write: another spelling would hide the record (Codex, K13 round 3).
+  const recorded = existsSync(uploadsFile) ? readJson(uploadsFile) : null;
+  if (existsSync(uploadsFile) && !(recorded && recorded.instance === instance.name && typeof recorded.asset_id === "string"
+    && Array.isArray(recorded.units_with_packages) && recorded.units_with_packages.every((ref) => typeof ref === "string")
+    && (recorded.watch_url === undefined || isWatchAddress(recorded.watch_url)))) {
     fail(`${path.relative(root, uploadsFile)} cannot be read as this instance's last upload. Fix or move it; nothing was sent.`);
+  }
+  // The last upload counts only at its own address; a record from before K13 counts as before.
+  const last = recorded && (recorded.watch_url === undefined || recorded.watch_url === watch) ? recorded : null;
+  // A record here and a new asset answer: the save of the id failed, or the person chose a new asset since.
+  // Only the person knows which; nothing is sent until they say (Codex, K13 rounds 2 and 6).
+  if (last && !(instance.asset && typeof instance.asset.id === "string")) {
+    const when = last.watch_url === undefined ? " from before addresses were saved" : "";
+    fail([`${path.relative(root, uploadsFile)} records an upload to asset ${plain(last.asset_id)}${when}, and the saved answer is a new asset. Nothing was sent. Ask the person which they mean:`,
+      `  - an update of that asset: save { "id": "${plain(last.asset_id)}", "watch_url": "${plain(watch)}" } as the asset answer${when ? ", if it is at this address" : ""};`,
+      "  - a new asset: move that record out of uploads/, then upload again."].join("\n"));
+  }
+  // An address saved by hand in another form is no address: the id would go anywhere (Codex, K13 round 4).
+  if (instance.asset && instance.asset.watch_url !== undefined && !isWatchAddress(instance.asset.watch_url)) {
+    fail(`The saved asset answer's watch_url is not an address in the form the skill saves. Nothing was sent. Save the asset answer again with scripts/answers.mjs (question 9 of references/questions.md).`);
+  }
+  // A saved id for another address is another AppSec Watch's asset: never sent here (K13).
+  // An id saved without its address takes the address of the upload record that names it (Codex, K13 round 5).
+  const savedId = instance.asset && typeof instance.asset.id === "string" ? instance.asset.id : null;
+  const savedAt = !savedId ? null : typeof instance.asset.watch_url === "string" ? instance.asset.watch_url
+    : recorded?.asset_id === savedId && typeof recorded.watch_url === "string" ? recorded.watch_url : null;
+  if (savedAt && savedAt !== watch) {
+    fail([`The saved asset ${plain(instance.asset.id)} is in AppSec Watch at ${plain(savedAt)}, and APPSEC_WATCH_URL is ${plain(watch)}. Nothing was sent. Ask the person which they mean:`,
+      `  - that asset: set APPSEC_WATCH_URL to ${plain(savedAt)} and upload again;`,
+      "  - this address: save a new asset answer for it (question 9 of references/questions.md), then upload again."].join("\n"));
   }
   const now = unitsWithPackages(read.summary);
   const names = new Map(read.summary.units.map((unit) => [unit.ref, unit.name]));
@@ -190,14 +231,7 @@ async function main(argv) {
     query.set("label", instance.asset.label);
   } else fail("Which asset does this update? Ask question 9 of references/questions.md and save the answer.");
 
-  const base = (process.env.APPSEC_WATCH_URL || DEFAULT_URL).replace(/\/+$/, "");
-  let url;
-  try {
-    url = new URL(`${base}/api/appsec/v1/assets/upload?${query}`);
-  } catch {
-    fail("APPSEC_WATCH_URL is not an address.");
-  }
-  if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) fail("APPSEC_WATCH_URL must be https: the token would travel in the clear.");
+  const url = new URL(`${watch}/api/appsec/v1/assets/upload?${query}`);
 
   const body = gzipSync(Buffer.from(text, "utf8"));
   let response;
@@ -243,7 +277,7 @@ async function main(argv) {
   if (accepted) {
     const asset = answer.asset;
     // No label: it is the API's text, and the record stays out of a commit anyway (`uploads/` in .gitignore).
-    const saved = { instance: instance.name, asset_id: asset.id, sha256: createHash("sha256").update(text).digest("hex"), at: new Date().toISOString(), units_with_packages: now };
+    const saved = { instance: instance.name, asset_id: asset.id, watch_url: watch, sha256: createHash("sha256").update(text).digest("hex"), at: new Date().toISOString(), units_with_packages: now };
     try {
       writeInside(root, ["uploads", `${record}.json`], `${JSON.stringify(saved, null, 2)}\n`);
     } catch (error) {
@@ -252,12 +286,13 @@ async function main(argv) {
     // The asset's id into the shared answers, through answers.mjs, the one writer of stack.json: a teammate's next
     // upload updates this asset instead of making it again (Codex, K5 round 7).
     let answerSaved = true;
-    if (!(instance.asset && instance.asset.id === asset.id)) {
+    if (!(instance.asset && instance.asset.id === asset.id && instance.asset.watch_url === watch)) {
       // A draft of its own name, removed whatever happens: never one the person or the agent left there (Codex, K5 round 8).
       let draft = null;
       try {
-        draft = writeInside(root, [`upload-${randomUUID()}.draft.json`], JSON.stringify({ instance: { name: instance.name, asset: { id: asset.id }, units: instance.units.map((unit) => ({ name: unit.name, kind: unit.kind })) } }));
-        const saving = spawnSync(process.execPath, [path.join(HERE, "answers.mjs"), "save", root, "--from", draft], { encoding: "utf8" });
+        draft = writeInside(root, [`upload-${randomUUID()}.draft.json`], JSON.stringify({ instance: { name: instance.name, asset: { id: asset.id, watch_url: watch }, units: instance.units.map((unit) => ({ name: unit.name, kind: unit.kind })) } }));
+        // Only over the answers this upload read: one saved during the request is the person's newer word (Codex, K13 round 5).
+        const saving = spawnSync(process.execPath, [path.join(HERE, "answers.mjs"), "save", root, "--from", draft, "--expect", instanceHash(instance)], { encoding: "utf8" });
         answerSaved = saving.status === 0;
       } catch {
         answerSaved = false;
@@ -265,14 +300,14 @@ async function main(argv) {
         if (draft) rmSync(draft, { force: true });
       }
     }
-    const link = asset.id ? `${base}/console/appsec/${encodeURIComponent(asset.id)}` : null;
+    const link = asset.id ? `${watch}/console/appsec/${encodeURIComponent(asset.id)}` : null;
     const scan = answer?.scan ?? null;
     say({ sent: true, status: "accepted", created: response.status === 201, asset: { id: asset.id ?? null, label: asset.label ?? null }, summary: answer?.summary ?? null, scan, warning_count: answer?.warning_count ?? 0, link },
       (shown) => [`Accepted${shown.created ? ", as a new asset" : ""}: ${plain(shown.asset.label ?? "the asset")}.`,
         shown.summary ? `  ${plain(shown.summary.packages)} packages in ${plain(shown.summary.units)} units; ${plain(shown.summary.not_checked)} not checked.` : null,
-        shown.scan?.status ? `  The advisory scan: ${plain(shown.scan.status)}${shown.scan.counts ? `, ${plain(JSON.stringify(shown.scan.counts))}` : ""}.` : null,
+        shown.scan?.status ? `  The advisory scan: ${plain(shown.scan.status)}${shown.scan.counts && typeof shown.scan.counts === "object" ? `: ${countsText(shown.scan.counts)}` : ""}.` : null,
         shown.link ? `  See it: ${plain(shown.link)}` : null,
-        answerSaved ? null : "  The asset's id could not be saved in stack.json: save it as the instance's asset with answers.mjs."].filter(Boolean).join("\n"));
+        answerSaved ? null : "  The asset's id could not be saved in stack.json, or the saved answers changed during the upload. Ask the person whether to save it as the instance's asset with answers.mjs."].filter(Boolean).join("\n"));
     return;
   }
   const error = answer?.error ?? {};
