@@ -22,17 +22,13 @@ import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { MAX_BYTES, MAX_SHRINK_INPUT_BYTES, MAX_SHRINK_VALUES, jsonOpenings, shrinkInventory } from "./reader.mjs";
 import { findPrivate } from "./private-values.mjs";
+import { fail, plain } from "./cli.mjs";
 
 const USAGE = "Usage: node scripts/privacy.mjs <file> [--json] [--write-minimised <out>]";
 /** The plain-text output lists this many places; `--json` lists every one. */
 const SHOWN = 50;
 
-function fail(message) {
-  console.error(message);
-  process.exit(2);
-}
 
-const plain = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
 
 function parse(text, label) {
   try {

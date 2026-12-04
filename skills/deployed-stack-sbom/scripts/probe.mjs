@@ -33,7 +33,7 @@ import { plan } from "./capability.mjs";
 import { partsKey, writeInside } from "./files.mjs";
 import { HOST_SCRIPT, commandList, parseHostOutput } from "./host-script.mjs";
 import { lockfileCandidates } from "./lockfile.mjs";
-import { approvedList, fail, hostLabel, hostsOf, loadInstance, plain, recordName, redacted, run, runOnHost, syftVersion } from "./session.mjs";
+import { approvedList, fail, hostLabel, hostsOf, loadInstance, onlyArgument, plain, recordName, redacted, run, runOnHost, syftVersion } from "./session.mjs";
 
 const USAGE = "Usage: node scripts/probe.mjs <repository> --instance <name> (--dry-run | --approved <hash>) [--json]";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -102,8 +102,8 @@ function main(argv) {
   };
   const name = take("--instance");
   const approved = take("--approved");
-  if (rest.length !== 1 || !name || (dryRun === Boolean(approved))) fail(USAGE);
-  const root = path.resolve(rest[0]);
+  if (!name || (dryRun === Boolean(approved))) fail(USAGE);
+  const root = path.resolve(onlyArgument(rest, USAGE));
   const instance = loadInstance(root, name);
   if (dryRun) {
     const list = commandList(hostsOf(instance).map(hostLabel));

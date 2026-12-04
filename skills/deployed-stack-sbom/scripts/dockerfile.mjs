@@ -5,19 +5,42 @@
  */
 
 /**
+ * A Dockerfile's instructions, one entry each, as Docker reads them: a line
+ * ending in a backslash continues, and a comment or blank line inside a
+ * continuation is dropped. One splitter for both readers below, so the two
+ * cannot read one file two ways.
+ */
+export function instructions(text) {
+  const out = [];
+  let current = null;
+  for (const line of text.split(/\r?\n/)) {
+    const stripped = line.trim();
+    if (!stripped || stripped.startsWith("#")) continue;
+    const part = stripped.endsWith("\\") ? stripped.slice(0, -1).trim() : stripped;
+    current = current === null ? part : `${current} ${part}`;
+    if (!stripped.endsWith("\\")) {
+      out.push(current);
+      current = null;
+    }
+  }
+  if (current !== null) out.push(current);
+  return out;
+}
+
+/**
  * A Dockerfile's stages and what the final one is built on. A `FROM` that
  * names an earlier stage is followed to that stage's base; an `ARG` declared
  * before the first `FROM` is resolved from its default, and one with no
  * default is said to come from the build.
  */
 export function readDockerfile(text) {
-  const lines = text.replace(/\\\r?\n/g, " ").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
   const args = new Map();
   const stages = [];
-  for (const line of lines) {
+  for (const line of instructions(text)) {
     const arg = line.match(/^ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(\S*))?/i);
     if (arg && stages.length === 0) args.set(arg[1], arg[2] ?? null);
-    const from = line.match(/^FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?/i);
+    // Any `--flag=value` before the image (`--platform`), as FROM_LINE below reads it.
+    const from = line.match(/^FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?/i);
     if (from) stages.push({ from: from[1], name: from[2]?.toLowerCase() ?? null });
   }
   if (stages.length === 0) return { stages: 0, finalFrom: null, base: null, fromBuild: [], fromArgs: false };
@@ -55,23 +78,9 @@ const FROM_LINE = /^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$/i;
  */
 export function finalStageKeywords(text) {
   if (/^\s*#\s*escape\s*=/im.test(text) || /<<-?\s*['"]?\w+/.test(text)) return null;
-  // One instruction per entry: a line ending in a backslash continues, and a comment or blank line inside a continuation is dropped, as Docker does.
-  const instructions = [];
-  let current = null;
-  for (const line of text.split(/\r?\n/)) {
-    const stripped = line.trim();
-    if (!stripped || stripped.startsWith("#")) continue;
-    const part = stripped.endsWith("\\") ? stripped.slice(0, -1) : stripped;
-    current = current === null ? part : `${current} ${part}`;
-    if (!stripped.endsWith("\\")) {
-      instructions.push(current);
-      current = null;
-    }
-  }
-  if (current !== null) instructions.push(current);
   let keywords = null;
   const stages = new Set();
-  for (const instruction of instructions) {
+  for (const instruction of instructions(text)) {
     const word = instruction.split(/\s+/, 1)[0].toUpperCase();
     if (word === "FROM") {
       const match = instruction.match(FROM_LINE);

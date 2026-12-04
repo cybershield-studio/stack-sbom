@@ -27,17 +27,16 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compareVersions, containersOf } from "./capability.mjs";
 import { folderInside, partsKey, writeInside } from "./files.mjs";
 import { HOST_PACKAGES_SCRIPT, packagesComplete, parseHostPackages } from "./host-packages.mjs";
-import { readDockerfile } from "./dockerfile.mjs";
 import { imageLayers } from "./layers.mjs";
 import { lockfileCandidates, npmClosure, pnpmClosure, targetOf } from "./lockfile.mjs";
 import { COLLECT_SCRIPT, parseCollectOutput } from "./host-script.mjs";
-import { approvedList, fail, loadInstance, plain, recordName, redacted, run, runOnHost, syftVersion } from "./session.mjs";
+import { approvedList, baseAtRevision, fail, fileName, loadInstance, onlyArgument, plain, recordName, redacted, run, runOnHost, syftVersion } from "./session.mjs";
 
 const USAGE = "Usage: node scripts/collect.mjs <repository> --instance <name> --approved <hash> [--json]";
 /** A large image takes minutes over a home connection (design §14). */
@@ -83,12 +82,8 @@ const LIBC_BY_OS = { alpine: "musl", debian: "glibc", ubuntu: "glibc", amzn: "gl
  * Returns `{ onbuild, base_layers }`, or `{ why }` when it cannot tell.
  */
 function baseOnBuild(root, unit, container) {
-  if (typeof unit.dockerfile !== "string") return { why: "no Dockerfile saved for it" };
-  if (!/^[0-9a-f]{7,40}$/.test(container.revision ?? "")) return { why: "the image names no commit it was built from (org.opencontainers.image.revision)" };
-  const shown = run("git", ["-C", root, "show", `${container.revision}:${unit.dockerfile}`]);
-  if (shown.status !== 0) return { why: "the Dockerfile is not in the repository at the commit the image names" };
-  const { base, fromBuild, fromArgs } = readDockerfile(shown.stdout);
-  if (!base || fromBuild.length > 0 || fromArgs || base.includes("$")) return { why: "the Dockerfile's base is set through a build argument" };
+  const { base, why } = baseAtRevision(root, unit, container.revision);
+  if (why) return { why };
   // Built from nothing: no base, so no ONBUILD step and no layer of its own.
   if (base.toLowerCase() === "scratch") return { onbuild: false, base_layers: [] };
   const inspect = run("docker", ["buildx", "imagetools", "inspect", base, "--format", "{{json .Image}}"], { timeout: 2 * 60 * 1000 });
@@ -108,8 +103,12 @@ function baseOnBuild(root, unit, container) {
   return { onbuild: Array.isArray(steps) && steps.length > 0, base_layers: layers };
 }
 
-/** One container part: its facts on the host, then Syft's read of its image. */
-function collectPart(root, folder, unit, host) {
+/**
+ * One container part: its facts on the host, then Syft's read of its image.
+ * `scans` holds this run's reads by digest, platform and kind: two parts that
+ * run one image (a web and a worker service) are read once.
+ */
+function collectPart(root, folder, unit, host, scans) {
   if (!host) return notCollected("no_access", "the host it runs on could not be reached to collect it");
   if (host.listed === false) return notCollected("no_access", "the host's running containers could not be listed");
   const running = containersOf(unit, host);
@@ -124,13 +123,55 @@ function collectPart(root, folder, unit, host) {
   const digest = digestFor(container);
   if (!digest) return notCollected("no_access", "the image has digests in several repositories, none of them the one it was started from");
   if (!container.platform) return notCollected("no_access", "the image's platform could not be read");
-  const file = path.join(folder, `${unit.bom_ref.replace(/[^a-z0-9.-]+/gi, "-")}.cdx.json`);
+  const file = path.join(folder, `${fileName(unit.bom_ref)}.cdx.json`);
   // For an image the person builds, Syft's own JSON too: only it holds the image's history and layers (guide §6.3 step 7.1).
   const own = unit.image_source === "own";
-  const raw = path.join(folder, `${unit.bom_ref.replace(/[^a-z0-9.-]+/gi, "-")}.syft.json`);
-  const layersFile = `${unit.bom_ref.replace(/[^a-z0-9.-]+/gi, "-")}.layers.json`;
+  const raw = path.join(folder, `${fileName(unit.bom_ref)}.syft.json`);
+  const layersFile = `${fileName(unit.bom_ref)}.layers.json`;
   for (const old of [file, raw, path.join(folder, layersFile)]) rmSync(old, { force: true });
-  const scan = run("syft", ["scan", `registry:${digest}`, "--platform", container.platform, "-q", "-o", `cyclonedx-json=${file}`, ...(own ? ["-o", `syft-json=${raw}`] : [])], { timeout: SYFT_TIMEOUT, env: { SYFT_CHECK_FOR_APP_UPDATE: "false" } });
+  const key = JSON.stringify([digest, container.platform, own]);
+  let read = scans.get(key);
+  if (read) {
+    if (read.packages !== null) copyFileSync(read.file, file);
+  } else {
+    read = scanImage(digest, container.platform, file, own ? raw : null);
+    scans.set(key, read);
+  }
+  // Route B's last check (routes.json `registry_read`): the read itself.
+  if (read.packages === null) return notCollected("no_access", "this machine could not read the image from its registry: log in to the registry on this machine, then collect again");
+  let layers = null;
+  if (own) {
+    try {
+      if (!read.layers) throw new Error("no layers");
+      writeFileSync(path.join(folder, layersFile), `${JSON.stringify(read.layers)}\n`, { flag: "wx" });
+      layers = { file: layersFile, ...baseOnBuild(root, unit, container) };
+    } catch {
+      layers = { why: "Syft's output has no image history or layers" };
+    }
+  }
+  return {
+    status: "collected",
+    file: path.basename(file),
+    packages: read.packages,
+    digest,
+    platform: container.platform,
+    libc: read.libc,
+    ...(layers ? { layers } : {}),
+    configured: container.configured,
+    entrypoint: container.entrypoint,
+    cmd: container.cmd,
+    source: container.source,
+    revision: container.revision,
+  };
+}
+
+/**
+ * Syft's read of one image into `file`, and into `raw` its own JSON, of which
+ * only the history and layer IDs are kept (guide §6.3 step 7): Syft's whole
+ * JSON, with every file's record, is removed. `packages` null: not read.
+ */
+function scanImage(digest, platform, file, raw) {
+  const scan = run("syft", ["scan", `registry:${digest}`, "--platform", platform, "-q", "-o", `cyclonedx-json=${file}`, ...(raw ? ["-o", `syft-json=${raw}`] : [])], { timeout: SYFT_TIMEOUT, env: { SYFT_CHECK_FOR_APP_UPDATE: "false" } });
   let packages = null;
   let libc = null;
   try {
@@ -143,40 +184,21 @@ function collectPart(root, folder, unit, host) {
   } catch {
     packages = null;
   }
-  // Route B's last check (routes.json `registry_read`): the read itself.
   if (scan.status !== 0 || packages === null) {
     rmSync(file, { force: true });
-    rmSync(raw, { force: true });
-    return notCollected("no_access", "this machine could not read the image from its registry: log in to the registry on this machine, then collect again");
+    if (raw) rmSync(raw, { force: true });
+    return { file, packages: null, libc: null, layers: null };
   }
-  // The layer facts' inputs (guide §6.3 step 7): the history and layer IDs, kept; Syft's whole JSON, with every file's record, not.
   let layers = null;
-  if (own) {
+  if (raw) {
     try {
-      const kept = imageLayers(JSON.parse(readFileSync(raw, "utf8")));
-      if (kept) {
-        writeFileSync(path.join(folder, layersFile), `${JSON.stringify(kept)}\n`, { flag: "wx" });
-        layers = { file: layersFile, ...baseOnBuild(root, unit, container) };
-      } else layers = { why: "Syft's output has no image history or layers" };
+      layers = imageLayers(JSON.parse(readFileSync(raw, "utf8")));
     } catch {
-      layers = { why: "Syft's output has no image history or layers" };
+      layers = null;
     }
     rmSync(raw, { force: true });
   }
-  return {
-    status: "collected",
-    file: path.basename(file),
-    packages,
-    digest,
-    platform: container.platform,
-    libc,
-    ...(layers ? { layers } : {}),
-    configured: container.configured,
-    entrypoint: container.entrypoint,
-    cmd: container.cmd,
-    source: container.source,
-    revision: container.revision,
-  };
+  return { file, packages, libc, layers };
 }
 
 /**
@@ -186,11 +208,18 @@ function collectPart(root, folder, unit, host) {
  */
 function readLockfile(root, instance, unit, commit, candidates, target = null) {
   if (run("git", ["-C", root, "show", `${commit}:`]).status !== 0) return { error: "this checkout does not have that commit: fetch it (git fetch), then collect again" };
-  const shownAll = candidates.map((candidate) => ({ ...candidate, shown: run("git", ["-C", root, "show", `${commit}:${candidate.lockfile}`]) }));
-  for (const { lockfile, importer, shown } of shownAll) {
+  // Each candidate read when first needed: the deepest folder with a lockfile ends the search, and the folders above it are never read.
+  const shownOf = new Map();
+  const show = (candidate) => {
+    if (!shownOf.has(candidate.lockfile)) shownOf.set(candidate.lockfile, run("git", ["-C", root, "show", `${commit}:${candidate.lockfile}`]));
+    return shownOf.get(candidate.lockfile);
+  };
+  for (const candidate of candidates) {
+    const { lockfile, importer } = candidate;
+    const shown = show(candidate);
     if (shown.status !== 0) continue;
     // Both kinds in one folder, as after a change of package manager: which one built the app is the person's to say (Codex, K6 round 5).
-    const other = shownAll.find((candidate) => candidate.importer === importer && candidate.lockfile !== lockfile && candidate.shown.status === 0);
+    const other = candidates.find((entry) => entry.importer === importer && entry.lockfile !== lockfile && show(entry).status === 0);
     if (other) return { error: `${lockfile} and ${other.lockfile} are both there at that commit: ask which one built the app, and save it as the part's lockfile` };
     const shipped = Array.isArray(unit.dev_shipped) ? unit.dev_shipped : [];
     const closure = lockfile.endsWith("pnpm-lock.yaml") ? pnpmClosure(shown.stdout, importer, shipped, target) : npmClosure(shown.stdout, importer, shipped, target);
@@ -201,7 +230,7 @@ function readLockfile(root, instance, unit, commit, candidates, target = null) {
     if (closure.workspace && typeof unit.folder !== "string") return { error: `${lockfile} is a workspace's, with several apps: save the folder of the app the image bundles as the part's folder ("." for the root app)` };
     // An incomplete lockfile would give a closure that ends early, saved as if whole (Codex, K6 round 4).
     if (closure.unresolved.length > 0) return { error: `${lockfile} at that commit does not resolve ${closure.unresolved.length} package${closure.unresolved.length === 1 ? "" : "s"} it needs (${closure.unresolved.slice(0, 3).join(", ")}${closure.unresolved.length > 3 ? ", …" : ""}): run the package manager's install at that commit and commit the lockfile` };
-    const file = `${unit.bom_ref.replace(/[^a-z0-9.-]+/gi, "-")}.lock.json`;
+    const file = `${fileName(unit.bom_ref)}.lock.json`;
     const saved = { commit, lockfile, importer, direct: [...closure.direct], edges: Object.fromEntries([...closure.edges].map(([pair, children]) => [pair, [...children]])) };
     try {
       writeInside(root, ["parts", recordName(instance), file], `${JSON.stringify(saved)}\n`);
@@ -239,7 +268,7 @@ function collectHost(root, instance, unit) {
   if (!facts.listed) return notCollected("no_access", "the host's package list could not be read");
   // Both are in every package URL's distro qualifier: without the version, none could be compared (Codex, K4 round 4).
   if (!facts.os.id || !facts.os.version_id) return notCollected("no_access", "the host's release could not be read from /etc/os-release");
-  const file = `${unit.bom_ref.replace(/[^a-z0-9.-]+/gi, "-")}.host.json`;
+  const file = `${fileName(unit.bom_ref)}.host.json`;
   // The shared writer: a link at this name is refused, never followed (Codex, K4 round 3).
   try {
     writeInside(root, ["parts", recordName(instance), file], `${JSON.stringify(facts)}\n`);
@@ -262,8 +291,8 @@ function main(argv) {
   };
   const name = take("--instance");
   const approved = take("--approved");
-  if (rest.length !== 1 || !name) fail(USAGE);
-  const root = path.resolve(rest[0]);
+  if (!name) fail(USAGE);
+  const root = path.resolve(onlyArgument(rest, USAGE));
   const instance = loadInstance(root, name);
   const list = approvedList(instance, approved);
 
@@ -302,6 +331,7 @@ function main(argv) {
   }
 
   const units = {};
+  const scans = new Map();
   for (const unit of instance.units) {
     const part = planned.get(unit.name);
     if (unit.kind === "host") units[unit.name] = !part || part.result === "not supported" ? notCollected(part?.code ?? "no_route", part?.reason ?? "the plan has no result for it") : collectHost(root, instance, unit);
@@ -309,7 +339,7 @@ function main(argv) {
     else if (!part || part.result === "not supported") units[unit.name] = notCollected(part?.code ?? "no_route", part?.reason ?? "the plan has no result for it");
     else if (syftProblem) units[unit.name] = notCollected("no_access", `${syftProblem}: install Syft ${ROUTES.syft_tested} or newer, then collect again`);
     else {
-      units[unit.name] = collectPart(root, folder, unit, hostFacts[unit.where?.host]);
+      units[unit.name] = collectPart(root, folder, unit, hostFacts[unit.where?.host], scans);
       // The app an image bundles (guide §6.7): its lockfile at the commit the image names, added in build.mjs.
       const collected = units[unit.name];
       if (collected.status === "collected" && typeof unit.lockfile === "string") {

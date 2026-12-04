@@ -32,11 +32,20 @@ const PATTERNS = [
   // AWS access key ids: long-term (AKIA) and temporary (ASIA).
   { kind: "secret-like value", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
   // GitHub tokens: classic (ghp_, gho_, ghu_, ghs_, ghr_) and fine-grained (github_pat_).
-  { kind: "secret-like value", pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})/ },
+  { kind: "secret-like value", pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22})/ },
   // Slack tokens: bot, user, app and the rest share the xox?- shape.
-  { kind: "secret-like value", pattern: /\bxox[a-z]-[A-Za-z0-9-]{10,}/ },
+  { kind: "secret-like value", pattern: /\bxox[a-z]-[A-Za-z0-9-]{10}/ },
   // Stripe secret and restricted keys, live and test.
-  { kind: "secret-like value", pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}/ },
+  { kind: "secret-like value", pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10}/ },
+  // Provider keys with a fixed prefix: Anthropic and OpenAI (sk-ant-, sk-proj-, sk-svcacct-), Google API (AIza, 39 characters),
+  // npm (npm_), PyPI (pypi-, the macaroon's fixed start) and GitLab (glpat-).
+  { kind: "secret-like value", pattern: /\bsk-(?:ant|proj|svcacct)-[A-Za-z0-9_-]{20}/ },
+  { kind: "secret-like value", pattern: /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/ },
+  { kind: "secret-like value", pattern: /\bnpm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/ },
+  { kind: "secret-like value", pattern: /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{20}/ },
+  { kind: "secret-like value", pattern: /\bglpat-[A-Za-z0-9_-]{20}/ },
+  // A JSON Web Token, and the words of a command line: `--password <value>`, `Authorization: Bearer <token>`. Checked by `wordSecret` below.
+  { kind: "secret-like value", test: (value) => wordSecret(value) },
   // A PEM private key, of any algorithm.
   { kind: "secret-like value", pattern: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/ },
   // A URL with a password in it: scheme://user:password@host. Checked by `urlPassword` below.
@@ -103,6 +112,44 @@ function namedSecret(value) {
     let start = at;
     while (start > 0 && NAME_CHAR.test(value[start - 1])) start -= 1;
     if (start < at && SECRET_NAME.test(value.slice(start, at))) return true;
+  }
+  return false;
+}
+
+// Each word is checked by a search for a character it may not hold, never by a pattern anchored at both ends:
+// on one word of many megabytes, that pattern's backtracking overflows the stack.
+const NOT_URL_SAFE = /[^A-Za-z0-9_-]/;
+const NOT_TOKEN = /[^A-Za-z0-9._~+/=-]/;
+
+/** `eyJ….eyJ….…`: three base64url parts, the first two JSON objects. */
+function jwt(word) {
+  if (!word.startsWith("eyJ")) return false;
+  const parts = word.split(".");
+  return parts.length === 3 && parts[0].length >= 11 && parts[1].startsWith("eyJ") && parts[1].length >= 11 && parts.every((part) => !NOT_URL_SAFE.test(part));
+}
+
+/** `-p`, `--api-key`: one or two dashes, then a name. */
+function flag(word) {
+  const name = word.startsWith("--") ? word.slice(2) : word.startsWith("-") ? word.slice(1) : "";
+  return name !== "" && !NOT_URL_SAFE.test(name);
+}
+
+/**
+ * The value's words, split at white space and quotes, each looked at once
+ * with a pattern anchored at both ends: a JSON Web Token; a flag whose name
+ * holds a secret word followed by its value as the next word (`--api-key
+ * abc`; `--api-key=abc` is `namedSecret`'s); `Bearer` followed by a token.
+ * A next word that starts with `-` is another flag, one with `$` a reference.
+ */
+function wordSecret(value) {
+  const words = value.split(/[\s'"]+/);
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index];
+    if (jwt(word)) return true;
+    const next = words[index + 1];
+    if (next === undefined || next === "" || next.startsWith("-") || next.startsWith("$")) continue;
+    if (flag(word) && SECRET_NAME.test(word)) return true;
+    if (word.toLowerCase() === "bearer" && next.length >= 8 && !NOT_TOKEN.test(next)) return true;
   }
   return false;
 }

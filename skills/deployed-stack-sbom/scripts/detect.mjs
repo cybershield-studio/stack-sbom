@@ -21,9 +21,10 @@
 
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { privateKinds } from "./private-values.mjs";
+import { fail, onlyArgument, plain, redacted } from "./cli.mjs";
 import { coverageFor } from "./reader.mjs";
 import { readDockerfile } from "./dockerfile.mjs";
+import { LOCKFILE_NAMES } from "./lockfile.mjs";
 
 const USAGE = "Usage: node scripts/detect.mjs <repository> [--json]";
 
@@ -102,12 +103,7 @@ const SERVICE_KINDS = [
   { kind: "an AI model provider", test: /ANTHROPIC|OPENAI|GEMINI_|MISTRAL/ },
 ];
 
-const plain = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
 
-function fail(message) {
-  console.error(message);
-  process.exit(2);
-}
 
 /** Every file of the repository worth reading, as paths relative to it. Symbolic links are not followed. */
 function walk(root) {
@@ -175,8 +171,24 @@ const unquote = (value) => value.trim().replace(/^(['"])(.*)\1$/, "$2");
 
 /** `[a, "b"]` → ["a", "b"]: a YAML flow list of plain values. */
 function flowList(value) {
-  const inner = value.trim().replace(/^\[/, "").replace(/\]$/, "");
-  return inner.split(",").map(unquote).filter((item) => item !== "");
+  const inner = value.trim().replace(/^[[{]/, "").replace(/[\]}]$/, "");
+  // Split at each comma outside quotes: `{ FOO: "a,b" }` is one entry.
+  const items = [];
+  let quote = null;
+  let start = 0;
+  for (let at = 0; at < inner.length; at += 1) {
+    const char = inner[at];
+    if (quote) {
+      if (char === "\\" && quote === '"') at += 1;
+      else if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === ",") {
+      items.push(inner.slice(start, at));
+      start = at + 1;
+    }
+  }
+  items.push(inner.slice(start));
+  return items.map(unquote).filter((item) => item !== "");
 }
 
 /**
@@ -242,7 +254,7 @@ function readCompose(text) {
           else service.environment.push(entry.split("=")[0]);
         }
       } else if (value.trim().startsWith("{")) {
-        for (const entry of flowList(value.replace(/^\{/, "[").replace(/\}$/, "]"))) service.environment.push(entry.split(":")[0].trim());
+        for (const entry of flowList(value)) service.environment.push(entry.split(":")[0].trim());
       } else section = name;
     }
     if (section) sectionIndent = indent;
@@ -383,7 +395,8 @@ function detect(root) {
   for (const file of files) {
     const lock = Object.hasOwn(LOCKFILES, file.name) ? LOCKFILES[file.name] : null;
     if (lock) {
-      lockfiles.push({ path: file.path, tool: lock.tool, exactVersions: lock.exact, compared: coverageFor(lock.type, null).compared });
+      // `read`: this skill reads it for an application or a bundled app (lockfile.mjs); any other is read only where Syft finds it in an image.
+      lockfiles.push({ path: file.path, tool: lock.tool, exactVersions: lock.exact, compared: coverageFor(lock.type, null).compared, read: LOCKFILE_NAMES.includes(file.name) });
       continue;
     }
     if (Object.hasOwn(PLATFORM_FILES, file.name)) platforms.push({ path: file.path, platform: PLATFORM_FILES[file.name] });
@@ -467,15 +480,6 @@ function detect(root) {
 }
 
 /** Every string the output holds, with a value the privacy check flags replaced by its kinds. */
-function redacted(value) {
-  if (typeof value === "string") {
-    const kinds = privateKinds(value);
-    return kinds.length > 0 ? `[hidden: ${kinds.join(", ")}]` : value;
-  }
-  if (Array.isArray(value)) return value.map(redacted);
-  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, redacted(inner)]));
-  return value;
-}
 
 function printText(root, out) {
   const lines = [`Repository: ${plain(root)}`];
@@ -484,7 +488,7 @@ function printText(root, out) {
     if (items.length === 0) return;
     lines.push("", `${title}:`, ...items.map((item) => `  - ${plain(show(item))}`));
   };
-  list("Lockfiles", out.lockfiles, (lock) => `${lock.path} (${lock.tool}; ${lock.compared ? "compared today" : "not compared today"}${lock.exactVersions ? "" : "; may hold ranges, not the versions that run"})`);
+  list("Lockfiles", out.lockfiles, (lock) => `${lock.path} (${lock.tool}; ${lock.compared ? "compared today" : "not compared today"}${lock.read ? "" : "; this skill reads it only inside an image, through Syft"}${lock.exactVersions ? "" : "; may hold ranges, not the versions that run"})`);
   list("Dockerfiles", out.dockerfiles, (file) => (file.partial ? `${file.path}: ${file.partial}`
     : `${file.path}: ${file.stages} stage(s), built on ${file.base ?? "nothing named"}${file.fromBuild.length > 0 ? ` (set at build time: ${file.fromBuild.join(", ")})` : ""}`));
   list("Platform files", out.platforms, (file) => `${file.path}: ${file.platform}`);
@@ -516,12 +520,12 @@ function printText(root, out) {
 function main(argv) {
   const json = argv.includes("--json");
   const rest = argv.filter((arg) => arg !== "--json");
-  if (rest.length !== 1 || rest[0].startsWith("-")) fail(USAGE);
-  const root = path.resolve(rest[0]);
+  const argument = onlyArgument(rest, USAGE);
+  const root = path.resolve(argument);
   try {
-    if (!lstatSync(root).isDirectory()) fail(`${plain(rest[0])} is not a folder.`);
+    if (!lstatSync(root).isDirectory()) fail(`${plain(argument)} is not a folder.`);
   } catch {
-    fail(`Cannot read ${plain(rest[0])}.`);
+    fail(`Cannot read ${plain(argument)}.`);
   }
   const out = redacted(detect(root));
   if (json) console.log(JSON.stringify({ repository: root, ...out }, null, 2));

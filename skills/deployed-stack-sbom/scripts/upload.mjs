@@ -46,7 +46,7 @@ import { gzipSync } from "node:zlib";
 import { answersKey, partsKey, writeInside } from "./files.mjs";
 import { findPrivate } from "./private-values.mjs";
 import { readAssetInventory } from "./reader.mjs";
-import { DEFAULT_WATCH_URL, fail, loadInstance, plain, recordName, redacted, instanceHash, isWatchAddress, watchAddress } from "./session.mjs";
+import { DEFAULT_WATCH_URL, fail, loadInstance, onlyArgument, plain, recordName, redacted, instanceHash, isWatchAddress, watchAddress } from "./session.mjs";
 
 const USAGE = "Usage: node scripts/upload.mjs <repository> --instance <name> --yes [--privacy-reviewed] [--allow-missing] [--use-saved-asset] [--json]";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -87,9 +87,9 @@ async function main(argv) {
   const name = at === -1 ? null : rest[at + 1];
   if (!name || name.startsWith("--")) fail(USAGE);
   rest.splice(at, 2);
-  if (rest.length !== 1) fail(USAGE);
+  const repository = onlyArgument(rest, USAGE);
   const json = flags.has("--json");
-  const root = path.resolve(rest[0]);
+  const root = path.resolve(repository);
   const instance = loadInstance(root, name);
   // The token never reaches the output, even when an answer or an error echoes it (Codex, K5 round 1).
   const token = process.env.APPSEC_WATCH_TOKEN ?? "";
@@ -175,10 +175,7 @@ async function main(argv) {
       `  - an update of that asset: save { "id": "${plain(last.asset_id)}", "watch_url": "${plain(watch)}" } as the asset answer${when ? ", if it is at this address" : ""};`,
       "  - a new asset: move that record out of uploads/, then upload again."].join("\n"));
   }
-  // An address saved by hand in another form is no address: the id would go anywhere (Codex, K13 round 4).
-  if (instance.asset && instance.asset.watch_url !== undefined && !isWatchAddress(instance.asset.watch_url)) {
-    fail(`The saved asset answer's watch_url is not an address in the form the skill saves. Nothing was sent. Save the asset answer again with scripts/answers.mjs (question 9 of references/questions.md).`);
-  }
+  // An address saved by hand in another form never gets here: loadInstance checks the saved answers (Codex, K13 round 4).
   // A saved id for another address is another AppSec Watch's asset: never sent here (K13).
   // An id saved without its address takes the address of the upload record that names it (Codex, K13 round 5).
   const savedId = instance.asset && typeof instance.asset.id === "string" ? instance.asset.id : null;

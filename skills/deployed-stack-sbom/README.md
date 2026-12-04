@@ -59,8 +59,8 @@ image's base, its start command), then checks it as above. A part it could
 not collect is in the file as "not collected", with the reason.
 
 **Upload it, if you want.** With your yes, and a token you set in your own
-shell (`APPSEC_WATCH_TOKEN`; make it "Upload only" on the AppSec Watch
-page, since the skill only uploads), the skill uploads the file to AppSec Watch: as a
+shell (`APPSEC_WATCH_TOKEN`; make it "Upload only" under API access in
+AppSec Watch Settings, since the skill only uploads), the skill uploads the file to AppSec Watch: as a
 new asset the first time, as an update of that asset after. It does not
 send a file with privacy hits you have not looked at, or one that lost the
 packages of a part the last upload had, unless you say so. Without a token,

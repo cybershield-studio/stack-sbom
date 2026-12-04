@@ -24,6 +24,8 @@ import { readFileSync } from "node:fs";
 import { partsKey, writeInside } from "./files.mjs";
 import path from "node:path";
 import { privateKinds } from "./private-values.mjs";
+import { fail, onlyArgument, plain } from "./cli.mjs";
+import { loadInstance, recordName } from "./session.mjs";
 
 const USAGE = "Usage: node scripts/gap-report.mjs <repository> --instance <name> [--json]";
 const FOLDER = ".deployed-stack-sbom";
@@ -31,12 +33,7 @@ const FOLDER = ".deployed-stack-sbom";
 const RECIPIENT = "support@cybershieldstudio.com";
 const SUBJECT = "deployed-stack-sbom gap report";
 
-const plain = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
 
-function fail(message) {
-  console.error(message);
-  process.exit(2);
-}
 
 /** An operating system release as a category: `ubuntu 24.04`, from /etc/os-release's ID and VERSION_ID only. */
 const release = (os) => (os?.id ? `${os.id.replace(/[^a-z0-9._-]/g, "")} ${String(os.version ?? "").replace(/[^0-9a-z._-]/gi, "")}`.trim() : "not read");
@@ -94,17 +91,9 @@ function main(argv) {
   const name = at === -1 ? null : rest[at + 1];
   if (!name || name.startsWith("--")) fail(USAGE);
   rest.splice(at, 2);
-  if (rest.length !== 1) fail(USAGE);
-  const root = path.resolve(rest[0]);
-  let stack;
-  try {
-    stack = JSON.parse(readFileSync(path.join(root, FOLDER, "stack.json"), "utf8"));
-  } catch {
-    fail(`No saved answers in ${FOLDER}/stack.json.`);
-  }
-  const instance = (Array.isArray(stack?.instances) ? stack.instances : []).find((entry) => entry?.name === name);
-  if (!instance) fail(`No saved app instance named ${plain(name)}.`);
-  const recordFile = path.join(root, FOLDER, "probes", `${String(instance.bom_ref).replace(/[^a-z0-9.-]+/gi, "-")}.json`);
+  const root = path.resolve(onlyArgument(rest, USAGE));
+  const instance = loadInstance(root, name);
+  const recordFile = path.join(root, FOLDER, "probes", `${recordName(instance)}.json`);
   let record;
   try {
     record = JSON.parse(readFileSync(recordFile, "utf8"));

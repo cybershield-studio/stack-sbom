@@ -33,14 +33,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import { readDockerfile } from "./dockerfile.mjs";
 import { originLayer, splitLayers, stepText } from "./layers.mjs";
 import { osComponent, purlOf } from "./host-packages.mjs";
 import { answersKey, partsKey, writeInside } from "./files.mjs";
 import { privateKinds } from "./private-values.mjs";
 import { npmPurl, pairOf } from "./lockfile.mjs";
 import { checkable, toolOf } from "./reader.mjs";
-import { fail, loadInstance, plain, recordName, redacted, run } from "./session.mjs";
+import { baseAtRevision, fail, loadInstance, onlyArgument, plain, recordName, redacted, run } from "./session.mjs";
 
 const USAGE = "Usage: node scripts/build.mjs <repository> --instance <name> [--without-lockfile] [--json]";
 /** The fields of a Syft component the reader or a person needs (as the builder keeps them). */
@@ -98,15 +97,9 @@ function checkedSource(unit, collected, remote) {
 /** The base of an image the person builds, or null with the reason (guide §6.3 step 6). */
 function imageBase(root, unit, collected) {
   if (unit.image_source !== "own") return { base: null };
-  if (typeof unit.dockerfile !== "string") return { base: null, why: "no Dockerfile saved for it" };
-  const revision = collected.revision;
-  if (!revision || !/^[0-9a-f]{7,40}$/.test(revision)) return { base: null, why: "the image names no commit it was built from (org.opencontainers.image.revision)" };
-  const shown = run("git", ["-C", root, "show", `${revision}:${unit.dockerfile}`]);
-  if (shown.status !== 0) return { base: null, why: "the Dockerfile is not in the repository at the commit the image names" };
-  const dockerfile = shown.stdout;
-  const { base, fromBuild, fromArgs } = readDockerfile(dockerfile);
   // A base named through an ARG is left out, as the builder does: the build may have set another value than the default.
-  if (!base || fromBuild.length > 0 || fromArgs || base.includes("$")) return { base: null, why: "the Dockerfile's base is set through a build argument", dockerfile };
+  const { base, why: unread, dockerfile } = baseAtRevision(root, unit, collected.revision);
+  if (unread) return { base: null, why: unread, dockerfile };
   if (base.toLowerCase() === "scratch") return { base: null, why: "the image is built from scratch", dockerfile };
   if (base.length > FACT_CHARS || privateKinds(base).length > 0) return { base: null, why: "the base is in a private registry", dockerfile };
   return { base, dockerfile };
@@ -303,6 +296,23 @@ function hostUnit(unit, collected, folder) {
   return { "bom-ref": unit.bom_ref, type: "platform", name: unit.name, properties, components: [{ "bom-ref": `${prefix}:os`, type: "operating-system", name: os.name, version: os.version, components: packages }] };
 }
 
+/**
+ * The edges with one entry for each ref, its targets in first-seen order and
+ * each once: CycloneDX lists a ref's dependencies once, and a tool that reads
+ * a second entry for the same ref may keep only one of them. A bundled app
+ * gives the unit two (Syft's root edges and the lockfile's direct ones), and
+ * an app copy the scan found gets the lockfile's edges beside Syft's.
+ */
+function mergedEdges(edges) {
+  const merged = new Map();
+  for (const { ref, dependsOn } of edges) {
+    const targets = merged.get(ref) ?? new Set();
+    for (const target of dependsOn) targets.add(target);
+    merged.set(ref, targets);
+  }
+  return [...merged].map(([ref, targets]) => ({ ref, dependsOn: [...targets] }));
+}
+
 function notCollectedUnit(unit, entry) {
   const properties = [];
   const exposure = unit.kind === "host" ? "host" : unit.exposure;
@@ -319,8 +329,7 @@ function main(argv) {
   const name = at === -1 ? null : rest[at + 1];
   if (!name || name.startsWith("--")) fail(USAGE);
   rest.splice(at, 2);
-  if (rest.length !== 1) fail(USAGE);
-  const root = path.resolve(rest[0]);
+  const root = path.resolve(onlyArgument(rest, USAGE));
   const instance = loadInstance(root, name);
   const folder = path.join(root, ".deployed-stack-sbom", "parts", recordName(instance));
   let collection;
@@ -421,7 +430,7 @@ function main(argv) {
       component: { "bom-ref": instance.bom_ref, type: "application", name: instance.address ?? instance.name, ...(rootProperties.length > 0 ? { properties: rootProperties } : {}) },
     },
     components: units,
-    dependencies,
+    dependencies: mergedEdges(dependencies),
   };
   // The file and, beside it, what it was built from: the collection's id and the file's hash, which upload.mjs checks (Codex, K5 round 1).
   const text = `${JSON.stringify(document, null, 2)}\n`;

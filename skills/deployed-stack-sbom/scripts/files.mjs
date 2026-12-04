@@ -100,6 +100,10 @@ export function writeInside(root, parts, text) {
  * earlier one's file, so both cannot hold it. A file whose process is gone
  * is removed: it can never be a live run's, so no takeover can remove a
  * live lock (Codex, K13 rounds 1 and 2).
+ *
+ * A lock held is removed when the run ends: at exit, and on Ctrl+C or a
+ * termination signal, which end Node without its exit event. Only a kill
+ * that no process can catch leaves one, for the next run's check of its pid.
  */
 export function takeLock(root, name, { waitMs = 0 } = {}) {
   const folder = folderInside(root, []);
@@ -107,12 +111,35 @@ export function takeLock(root, name, { waitMs = 0 } = {}) {
   for (;;) {
     const mine = `${name}.${process.pid}.${randomBytes(16).toString("hex")}.lock`;
     writeFileSync(path.join(folder, mine), "", { flag: "wx" });
-    if (liveLocks(folder, name).every((entry) => entry === mine)) return () => rmSync(path.join(folder, mine), { force: true });
+    if (liveLocks(folder, name).every((entry) => entry === mine)) return hold(path.join(folder, mine));
     rmSync(path.join(folder, mine), { force: true });
     if (Date.now() >= until) return null;
     // A random pause, so that two runs that met do not meet again.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 + Math.floor(Math.random() * 150));
   }
+}
+
+/** The lock files this run holds, removed however it ends. */
+const held = new Set();
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+function releaseAll() {
+  for (const file of held) rmSync(file, { force: true });
+  held.clear();
+}
+
+/** The release of one lock file; the first lock sets the handlers that release them all. */
+function hold(file) {
+  if (held.size === 0) {
+    process.once("exit", releaseAll);
+    // Released, then the same signal again: the run ends as the signal would have ended it.
+    for (const signal of SIGNALS) process.once(signal, () => { releaseAll(); process.kill(process.pid, signal); });
+  }
+  held.add(file);
+  return () => {
+    held.delete(file);
+    rmSync(file, { force: true });
+  };
 }
 
 /** The lock files of `name` whose process runs; those of a process that is gone are removed. */

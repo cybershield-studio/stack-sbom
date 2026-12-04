@@ -38,7 +38,7 @@ import { rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { commandList } from "./host-script.mjs";
-import { fail, hostLabel, hostsOf, instanceHash, instanceNames, loadInstance, plain, recordName } from "./session.mjs";
+import { fail, onlyArgument, hostLabel, hostsOf, instanceHash, instanceNames, loadInstance, plain, recordName } from "./session.mjs";
 import { FOLDER, takeLock, writeInside } from "./files.mjs";
 
 const USAGE = "Usage: node scripts/repeat.mjs <repository> --instance <name> [--approved <hash>] [--commit <unit>=<commit>]... [--json]\n       node scripts/repeat.mjs <repository> --all [--approved <hash>] [--json]";
@@ -75,10 +75,11 @@ function parse(argv) {
     return { unit, commit };
   });
   if (all ? name || commits.length > 0 : !name || more.length > 0) fail(USAGE);
-  if (approved.length > 1 || rest.length !== 1) fail(USAGE);
+  if (approved.length > 1) fail(USAGE);
+  const repository = onlyArgument(rest, USAGE);
   // One commit for each unit: two would save one and report both (Codex, K8 round 2).
   if (new Set(commits.map((entry) => entry.unit)).size !== commits.length) fail(`${USAGE}\n--commit names a unit twice.`);
-  return { root: path.resolve(rest[0]), name, all, approved: approved[0] ?? null, commits, json };
+  return { root: path.resolve(repository), name, all, approved: approved[0] ?? null, commits, json };
 }
 
 /** Every saved instance, each in a run of its own: what one does cannot change how the next one runs. */
@@ -127,7 +128,6 @@ function main(argv) {
   }
   // A pid the system gave again to another program keeps the lock: the person removes it (Codex, K13 round 5).
   if (!release) return finish(1, `Stopped: another repeat of this app instance is running. Nothing was changed. If none runs, remove ${FOLDER}/.repeat-${recordName(instance)}.*.lock and repeat again.`);
-  process.on("exit", release);
   const hosts = hostsOf(instance);
   const list = commandList(hosts.map(hostLabel));
   // Every host saved this list's hash; only an instance with no host to save it on takes it from the caller.

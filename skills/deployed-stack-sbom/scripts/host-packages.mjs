@@ -74,13 +74,13 @@ export const packagesComplete = (result) => result.status === 0 && /^## end$/m.t
 
 const unquote = (value) => value.trim().replace(/^(['"])(.*)\1$/, "$2");
 
-function sections(text) {
+function sections(text, { blank = false } = {}) {
   const out = {};
   let current = null;
   for (const line of text.split(/\r?\n/)) {
     const header = line.match(/^## (.+)$/);
     if (header) out[(current = header[1])] = [];
-    else if (current && line !== "") out[current].push(line);
+    else if (current && (blank || line !== "")) out[current].push(line);
   }
   return out;
 }
@@ -136,10 +136,9 @@ export function parseHostPackages(text) {
     const { ok } = withStatus(part.apk);
     facts.manager = "apk";
     facts.listed = ok;
-    // The records need their blank lines, which `sections` drops: read the section from the text itself.
-    const start = text.indexOf("## apk\n") + "## apk\n".length;
-    const raw = text.slice(start, text.indexOf("\nstatus ", start));
-    for (const record of apkRecords(raw)) {
+    // The records need their blank lines, which `sections` drops unless asked; the status line is not a record's.
+    const raw = sections(text, { blank: true }).apk.filter((line) => !/^status \d+$/.test(line));
+    for (const record of apkRecords(raw.join("\n"))) {
       if (!record.V) continue;
       facts.packages.push({ type: "apk", name: record.P, version: record.V, arch: record.A ?? null, source: record.o ?? null, source_version: null });
     }

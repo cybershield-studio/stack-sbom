@@ -30,16 +30,12 @@ import {
   unitKind,
 } from "./reader.mjs";
 import { findPrivate, privateKinds } from "./private-values.mjs";
+import { fail, onlyArgument, plain } from "./cli.mjs";
 
 const USAGE = "Usage: node scripts/check.mjs <file> [--json]";
 
-function fail(message) {
-  console.error(message);
-  process.exit(2);
-}
 
 /** Text from the file, made safe for a terminal: no control characters, which could move the cursor or hide a line. */
-const plain = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
 
 /** The file as the upload reads it: shrunk when over MAX_BYTES, as the upload dialog and the API do. */
 function prepare(bytes) {
@@ -164,8 +160,7 @@ function printText(out) {
 function main(argv) {
   const json = argv.includes("--json");
   const rest = argv.filter((arg) => arg !== "--json");
-  if (rest.length !== 1 || rest[0].startsWith("-")) fail(USAGE);
-  const file = rest[0];
+  const file = onlyArgument(rest, USAGE);
   let size;
   let bytes = null;
   try {

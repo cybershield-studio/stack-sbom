@@ -11,57 +11,17 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { FOLDER } from "./files.mjs";
 import { commandList } from "./host-script.mjs";
-import { privateKinds } from "./private-values.mjs";
+import { readDockerfile } from "./dockerfile.mjs";
+import { fail, fileName, plain } from "./cli.mjs";
+import { savedProblems } from "./stack.mjs";
 
-export const plain = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
-
-export function fail(message) {
-  console.error(message);
-  process.exit(2);
-}
+export { fail, fileName, onlyArgument, plain, redacted } from "./cli.mjs";
+export { DEFAULT_WATCH_URL, isWatchAddress, watchAddress } from "./stack.mjs";
 
 /** Runs one command of the approved list. */
 export function run(command, args, { input, timeout = 90_000, env } = {}) {
   const result = spawnSync(command, args, { input, encoding: "utf8", timeout, maxBuffer: 16 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env });
   return { status: result.status, stdout: result.stdout ?? "", error: result.error ?? null };
-}
-
-/** Every string, with a value the privacy check flags replaced by its kinds. */
-export function redacted(value) {
-  if (typeof value === "string") {
-    const kinds = privateKinds(value);
-    return kinds.length > 0 ? `[hidden: ${kinds.join(", ")}]` : value;
-  }
-  if (Array.isArray(value)) return value.map(redacted);
-  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, redacted(inner)]));
-  return value;
-}
-
-/** Where AppSec Watch is when `APPSEC_WATCH_URL` is not set. */
-export const DEFAULT_WATCH_URL = "https://cybershieldstudio.com";
-
-/**
- * An AppSec Watch address as one text, so that two spellings of one address
- * compare equal: https (http on this machine only, for a test), no user, no
- * query, no trailing slash. Null for any other value. A saved asset id is
- * valid at this address only (K13).
- */
-export function watchAddress(value) {
-  let url;
-  try {
-    url = new URL(String(value));
-  } catch {
-    return null;
-  }
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.username || url.password || url.search || url.hash) return null;
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return null;
-  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
-}
-
-/** A saved address: a string in the one form watchAddress gives (null is none, not an address: Codex, K13 round 4). */
-export function isWatchAddress(value) {
-  return typeof value === "string" && watchAddress(value) === value;
 }
 
 /** One saved app instance as read: a save given this hash writes only over the same answers (Codex, K13 round 5). */
@@ -79,7 +39,11 @@ export function instanceNames(root) {
   }
 }
 
-/** The saved app instance by name, or a usage failure that says what to run. */
+/**
+ * The saved app instance by name, or a usage failure that says what to run.
+ * Checked again as `answers.mjs save` checks a draft: the file can be edited
+ * by hand or come in a commit, and its values reach ssh and git as arguments.
+ */
 export function loadInstance(root, name) {
   let stack;
   try {
@@ -87,9 +51,11 @@ export function loadInstance(root, name) {
   } catch {
     fail(`No saved answers in ${FOLDER}/stack.json: run scripts/answers.mjs first.`);
   }
-  const instance = (Array.isArray(stack?.instances) ? stack.instances : []).find((entry) => entry?.name === name);
-  if (!instance || !Array.isArray(instance.units)) fail(`No saved app instance named ${plain(name)}: run scripts/answers.mjs show.`);
-  return instance;
+  const instances = Array.isArray(stack?.instances) ? stack.instances : [];
+  const index = instances.findIndex((entry) => entry?.name === name);
+  if (index === -1 || !Array.isArray(instances[index].units)) fail(`No saved app instance named ${plain(name)}: run scripts/answers.mjs show.`);
+  if (savedProblems(instances, index).length > 0) fail(`The saved answers of ${plain(name)} are not valid, so nothing was run: see scripts/answers.mjs show, and save them again.`);
+  return instances[index];
 }
 
 /** The hosts an instance reaches, as the approved list names them. */
@@ -106,7 +72,7 @@ export function approvedList(instance, approved) {
 }
 
 /** A record's file name for an instance: its bom-ref, made safe. */
-export const recordName = (instance) => String(instance.bom_ref).replace(/[^a-z0-9.-]+/gi, "-");
+export const recordName = (instance) => fileName(instance.bom_ref);
 
 /** `ssh -G <name>`'s host name, or undefined. */
 function resolvedHost(name) {
@@ -156,6 +122,24 @@ export function runOnHost(unit, script, complete, { checkAlias = true } = {}) {
   const result = run("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", destination, "sh", "-s"], { input: script, timeout: 300_000 });
   if (complete(result)) return { status: "ok", stdout: result.stdout };
   return { status: result.status === 255 && result.stdout.trim() === "" ? "refused" : "broken" };
+}
+
+/**
+ * The Dockerfile of an image the person builds, at the commit the image's
+ * revision label names, and the base its final stage is built on (guide §6.3
+ * step 6). `{ why }` when it cannot tell; with `dockerfile` when the file was
+ * read but its base comes through a build argument, never taken from a
+ * default the build may have changed (Codex, K3 round 1). One reading for the
+ * collection's ONBUILD check and the file's `image_base`.
+ */
+export function baseAtRevision(root, unit, revision) {
+  if (typeof unit.dockerfile !== "string") return { why: "no Dockerfile saved for it" };
+  if (!/^[0-9a-f]{7,40}$/.test(revision ?? "")) return { why: "the image names no commit it was built from (org.opencontainers.image.revision)" };
+  const shown = run("git", ["-C", root, "show", `${revision}:${unit.dockerfile}`]);
+  if (shown.status !== 0) return { why: "the Dockerfile is not in the repository at the commit the image names" };
+  const { base, fromBuild, fromArgs } = readDockerfile(shown.stdout);
+  if (!base || fromBuild.length > 0 || fromArgs || base.includes("$")) return { why: "the Dockerfile's base is set through a build argument", dockerfile: shown.stdout };
+  return { base, dockerfile: shown.stdout };
 }
 
 export function syftVersion() {

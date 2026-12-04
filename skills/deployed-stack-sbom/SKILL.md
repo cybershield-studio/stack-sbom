@@ -104,7 +104,8 @@ Use this when the person asks for an SBOM of their deployed stack.
     saved `stop_before_upload: false`.
 13. On a yes (or with that saved setting), the person sets
     `APPSEC_WATCH_TOKEN` in their own shell, never in this chat. An
-    "Upload only" token is enough: the skill only uploads. Run
+    "Upload only" token is enough: the skill only uploads. The person makes
+    it under API access in AppSec Watch Settings. Run
     `node scripts/upload.mjs <repository> --instance <name>`, with `--yes`
     after the person's yes. It refuses to send a file with privacy hits until the
     person has looked at each (then `--privacy-reviewed`), or one that lost
@@ -132,7 +133,8 @@ and each host's approval are saved.
    platform, add `--commit <unit>=<commit>` with the commit the deploy
    serves. For an application alone on GitHub, offer
    `assets/github-action.yml`, and tell them its limit.
-3. Tell them to make an "Upload only" token for the place the deploy runs.
+3. Tell them to make an "Upload only" token for the place the deploy runs,
+   under API access in AppSec Watch Settings.
    They set it there, never in this chat.
 4. The person adds the line. Do not edit their deploy script unless they ask.
 

@@ -54,6 +54,12 @@ export function readPnpmYaml(text) {
       if (end === -1) continue;
       key = line.slice(1, end).replace(/''/g, "'");
       rest = line.slice(end + 2);
+    } else if (line.startsWith('"')) {
+      // A double-quoted key, as another YAML writer may give it: `\"` and `\\` are its only escapes in a package name.
+      const end = line.search(/(?<!\\)":/);
+      if (end < 1) continue;
+      key = line.slice(1, end).replace(/\\(["\\])/g, "$1");
+      rest = line.slice(end + 2);
     } else {
       const at = line.search(/:(?:\s|$)/);
       if (at === -1) continue;
@@ -333,7 +339,7 @@ export function npmClosure(text, importer = ".", devShipped = [], target = null)
   return { direct: new Set(directs.map((node) => pair(node.folder))), edges, missing, unresolved: [...unresolved], workspace: Array.isArray(packages[""]?.workspaces) || Object.values(packages).some((entry) => entry?.link === true) };
 }
 
-const LOCKFILE_NAMES = ["pnpm-lock.yaml", "package-lock.json"];
+export const LOCKFILE_NAMES = ["pnpm-lock.yaml", "package-lock.json"];
 
 /**
  * Where an app's lockfile can be: in its own folder, else in each folder
