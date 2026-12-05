@@ -37,8 +37,7 @@ import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { commandList } from "./host-script.mjs";
-import { fail, onlyArgument, hostLabel, hostsOf, instanceHash, instanceNames, loadInstance, plain, recordName } from "./session.mjs";
+import { fail, onlyArgument, instanceHash, instanceList, instanceNames, listSaved, loadInstance, plain, recordName } from "./session.mjs";
 import { FOLDER, takeLock, writeInside } from "./files.mjs";
 
 const USAGE = "Usage: node scripts/repeat.mjs <repository> --instance <name> [--approved <hash>] [--commit <unit>=<commit>]... [--json]\n       node scripts/repeat.mjs <repository> --all [--approved <hash>] [--json]";
@@ -128,10 +127,10 @@ function main(argv) {
   }
   // A pid the system gave again to another program keeps the lock: the person removes it (Codex, K13 round 5).
   if (!release) return finish(1, `Stopped: another repeat of this app instance is running. Nothing was changed. If none runs, remove ${FOLDER}/.repeat-${recordName(instance)}.*.lock and repeat again.`);
-  const hosts = hostsOf(instance);
-  const list = commandList(hosts.map(hostLabel));
-  // Every host saved this list's hash; only an instance with no host to save it on takes it from the caller.
-  const saved = hosts.length > 0 ? hosts.every((unit) => unit.approved_commands === list.hash) : approved === list.hash;
+  const list = instanceList(instance);
+  // Every host and container on ECS saved this list's hash; only an instance with none to save it on takes it from the caller.
+  const reached = instance.units.some((unit) => (unit.kind === "host" && unit.where) || (unit.kind === "container" && unit.where?.aws_ecs));
+  const saved = reached ? listSaved(instance, list) : approved === list.hash;
   if (!saved) {
     return finish(1, "Stopped: the command list is not the one approved, or it changed with a new version of the skill. Run the skill with the person: they read the new list and approve it (scripts/probe.mjs --dry-run).");
   }

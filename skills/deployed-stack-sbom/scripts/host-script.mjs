@@ -6,6 +6,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { AWS_COMMANDS } from "./aws-ecs.mjs";
 import { DATABASE_BY_FAMILY, HOST_PACKAGES_SCRIPT } from "./host-packages.mjs";
 
 /**
@@ -91,12 +92,19 @@ export const LOCAL_COMMANDS = ["node scripts/detect.mjs <repository> --json (rea
  * part of it, so an approval covers these aliases only: a host added later is
  * asked about again (Codex, K2b round 1).
  *
+ * An app instance with a container on ECS adds its AWS profiles and the
+ * AWS calls (amendment 2026-12-04 §3.4); one with none has the list, and the
+ * hash, it had before route J.
+ *
  * @param hosts the hosts it will reach: each one's alias or `[user@]host`, or "this machine"
+ * @param aws the AWS targets it will read: each one's profile and region (`awsLabel`)
  */
-export function commandList(hosts = []) {
+export function commandList(hosts = [], aws = []) {
   const reached = [...new Set(hosts)].sort();
+  const profiles = [...new Set(aws)].sort();
   const text = [
     `Hosts: ${reached.length > 0 ? reached.join(", ") : "none"}`,
+    ...(profiles.length > 0 ? [`AWS: ${profiles.join(", ")}`] : []),
     "",
     "On this machine:", ...LOCAL_COMMANDS.map((line) => `  ${line}`),
     "",
@@ -105,6 +113,8 @@ export function commandList(hosts = []) {
     "On each host, to collect its containers (read-only, no sudo, nothing written):", ...COLLECT_SCRIPT.trimEnd().split("\n").map((line) => `  ${line}`),
     "",
     "On each host, to collect its own packages (read-only, no sudo, nothing written):", ...HOST_PACKAGES_SCRIPT.trimEnd().split("\n").map((line) => `  ${line}`),
+    ...(profiles.length > 0 ? ["", "With each AWS profile, for a container on ECS (describe, get and list calls only; nothing changed in AWS):", ...AWS_COMMANDS.map((line) => `  ${line}`),
+      "  syft scan registry:<image>@<digest> --platform <os/arch> -q -o cyclonedx-json=<file in .deployed-stack-sbom/parts/> -o syft-json=<file there>, with the registry token in its environment for an image in ECR"] : []),
   ].join("\n");
   return { text, hash: createHash("sha256").update(text).digest("hex") };
 }

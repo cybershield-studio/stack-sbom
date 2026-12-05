@@ -6,6 +6,8 @@
  *
  *   node scripts/answers.mjs show <repository> [--json]
  *   node scripts/answers.mjs save <repository> --from <draft.json> [--expect <hash>] [--json]
+ *   node scripts/answers.mjs link <repository> --instance <app instance> --unit <unit> --detected <key> [--json]
+ *   node scripts/answers.mjs not-mine <repository> --detected <key> [--json]
  *
  * `save` reads a draft of one app instance's answers, checks every value
  * against the fixed lists below, and writes it into stack.json. It keeps the
@@ -13,6 +15,12 @@
  * file has the same identities and the upload's diff stays true (design §6,
  * §11 item 4). It writes nothing else, and nothing outside
  * `.deployed-stack-sbom/`.
+ *
+ * `link` saves that one unit of a saved app instance came from a unit
+ * `detect.mjs` found, once the person says so: the next `detect` says it as
+ * linked, with no guess. `not-mine` saves that a detected unit is not the
+ * person's, so it is not offered again (amendment 2026-12-04, §10.2). Both
+ * save the detected unit's key only, never a path.
  *
  * `--expect` is for a script that read the instance and saves later: the
  * save is refused when the saved instance is no longer the one it read
@@ -24,18 +32,24 @@
  * The person may commit the file.
  *
  * Exit: 0 shown or saved; 1 no answers saved, saved answers that are not
- * valid, or the draft refused; 2 a usage or read error.
+ * valid, or the draft or the key refused; 2 a usage or read error.
  */
 
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { takeLock, writeInside } from "./files.mjs";
 import path from "node:path";
+import { AWS_ECS_KEYS } from "./aws-ecs.mjs";
 import { fail, plain, redacted } from "./cli.mjs";
 import { UNIT_QUESTIONS } from "./questions.mjs";
 import { instanceHash } from "./session.mjs";
-import { isObject, refProblems, stripRefs, validate } from "./stack.mjs";
+import { DETECTED_KEY, UNIT_KIND_OF, fileProblems, isObject, refProblems, savedProblems, stripRefs, validate } from "./stack.mjs";
 
-const USAGE = "Usage: node scripts/answers.mjs show <repository> [--json]\n       node scripts/answers.mjs save <repository> --from <draft.json> [--expect <hash>] [--json]";
+const USAGE = [
+  "Usage: node scripts/answers.mjs show <repository> [--json]",
+  "       node scripts/answers.mjs save <repository> --from <draft.json> [--expect <hash>] [--json]",
+  "       node scripts/answers.mjs link <repository> --instance <app instance> --unit <unit> --detected <key> [--json]",
+  "       node scripts/answers.mjs not-mine <repository> --detected <key> [--json]",
+].join("\n");
 const VERSION = 1;
 const FOLDER = ".deployed-stack-sbom";
 const FILE = "stack.json";
@@ -65,15 +79,17 @@ function readStack(file) {
   try {
     stack = JSON.parse(readFileSync(file, "utf8"));
   } catch {
-    fail(`${plain(file)} is not JSON. Fix it or move it away; it was not changed.`);
+    fail(`${plain(redacted(file))} is not JSON. Fix it or move it away; it was not changed.`);
   }
-  if (!isObject(stack) || stack.version !== VERSION || !Array.isArray(stack.instances)) fail(`${plain(file)} is not a saved-answers file of version ${VERSION}; it was not changed.`);
+  if (!isObject(stack) || stack.version !== VERSION || !Array.isArray(stack.instances)) fail(`${plain(redacted(file))} is not a saved-answers file of version ${VERSION}; it was not changed.`);
+  const problems = fileProblems(stack);
+  if (problems.length > 0) fail(`${plain(redacted(file))} is not valid: ${redacted(problems).map(plain).join("; ")}. Fix it by hand; it was not changed.`);
   return stack;
 }
 
 /** The instance fields a draft may leave out to keep the saved answer; a unit's, by unit name. An explicit null clears one. */
 const INSTANCE_FIELDS = ["address", "environment", "environment_asked", "data_kinds", "data_kinds_asked", "data_kinds_in_file", "asset", "stop_before_upload"];
-const UNIT_FIELDS = ["where", "exposure", "image_source", "approved_commands", "compose_project", "folder", "dockerfile", "commit", "lockfile", "dev_shipped"];
+const UNIT_FIELDS = ["where", "exposure", "image_source", "approved_commands", "compose_project", "folder", "dockerfile", "commit", "lockfile", "dev_shipped", "detected"];
 
 /**
  * The draft with what it leaves out taken from the saved instance of the same
@@ -133,7 +149,11 @@ function merge(stack, instance) {
     bom_ref: kept.get(unit.name) ?? unique(`unit:${slug(unit.name)}`, unitRefs),
     where: unit.where ?? null,
     exposure: unit.exposure ?? null,
+    // The detected unit it came from (amendment 2026-12-04 §10.2); a host the person adds has none.
+    detected: unit.detected ?? null,
     ...(unit.kind === "container" ? { image_source: unit.image_source ?? null, compose_project: unit.compose_project ?? null, dockerfile: unit.dockerfile ?? null, lockfile: unit.lockfile ?? null, folder: unit.folder ?? null, dev_shipped: unit.dev_shipped ?? null } : {}),
+    // A container on ECS keeps the approved list's hash, as a host does: the skill reaches it with the person's AWS profile (amendment 2026-12-04 §3.4).
+    ...(unit.kind === "container" && unit.where?.aws_ecs ? { approved_commands: unit.approved_commands ?? null } : {}),
     ...(unit.kind === "host" ? { approved_commands: unit.approved_commands ?? null } : {}),
     ...(unit.kind === "application" ? { folder: unit.folder ?? null, commit: unit.commit ?? null, lockfile: unit.lockfile ?? null, dev_shipped: unit.dev_shipped ?? null } : {}),
   }));
@@ -151,8 +171,15 @@ function merge(stack, instance) {
     stop_before_upload: instance.stop_before_upload ?? true,
     units,
   };
-  return { version: VERSION, instances: [...instances.filter((entry) => entry !== previous), saved].sort((a, b) => String(a?.name).localeCompare(String(b?.name))), saved };
+  // The file's own `not_mine` is kept: a save of one app instance never forgets what the person said is not theirs.
+  // A unit the draft links leaves it: the link is the person's newer word, as with `link` (Codex, K14b round 4).
+  const linkedNow = new Set(units.map((unit) => unit.detected).filter(Boolean));
+  const notMine = stack?.not_mine === undefined ? {} : { not_mine: stack.not_mine.filter((key) => !linkedNow.has(key)) };
+  return { version: VERSION, ...notMine, instances: [...instances.filter((entry) => entry !== previous), saved].sort((a, b) => String(a?.name).localeCompare(String(b?.name))), saved };
 }
+
+/** A container on ECS, as `show` names it: its target, profile and region. */
+const ecsWhere = (ecs) => `on ECS, ${ecs.stack ? `stack ${ecs.stack}` : ecs.service ? `service ${ecs.service} of cluster ${ecs.cluster}` : `schedule ${ecs.schedule}`}${ecs.container ? `, container ${ecs.container}` : ""}, profile ${ecs.profile} in ${ecs.region}`;
 
 function describe(instance) {
   const lines = [`App instance: ${plain(instance.name)}${instance.address ? ` (${plain(instance.address)})` : ""}  bom-ref ${plain(instance.bom_ref)}`];
@@ -163,9 +190,10 @@ function describe(instance) {
   lines.push(`  Asset: ${instance.asset ? (instance.asset.new ? `new, "${plain(instance.asset.label)}"` : `update ${plain(instance.asset.id)}${instance.asset.watch_url ? ` at ${plain(instance.asset.watch_url)}` : ", address not saved"}`) : "not asked"}`);
   lines.push(`  Stop before upload: ${instance.stop_before_upload ? "yes" : "no"}`);
   for (const unit of instance.units) {
-    const where = unit.where ? (unit.where.here ? "this machine" : unit.where.ssh_alias ? `ssh ${unit.where.ssh_alias}` : unit.where.ssh_host ? `ssh ${unit.where.ssh_host}` : unit.where.host ? `on ${unit.where.host}` : unit.where.platform) : "where not asked";
+    const where = unit.where ? (unit.where.here ? "this machine" : unit.where.ssh_alias ? `ssh ${unit.where.ssh_alias}` : unit.where.ssh_host ? `ssh ${unit.where.ssh_host}` : unit.where.host ? `on ${unit.where.host}` : unit.where.aws_ecs ? ecsWhere(unit.where.aws_ecs) : unit.where.platform) : "where not asked";
     const facts = [unit.kind, where, `exposure ${unit.exposure ?? "not asked"}`];
     if (unit.kind === "container") facts.push(`image ${unit.image_source === "own" ? "you build" : unit.image_source === "published" ? "you pull" : "source not asked"}`);
+    if (unit.detected) facts.push(`found as ${unit.detected}`);
     lines.push(`  - ${plain(unit.name)}: ${facts.map(plain).join(", ")}  (${plain(unit.bom_ref)})`);
   }
   const open = openQuestions(instance);
@@ -186,7 +214,9 @@ function known(instance) {
   if (Array.isArray(out.units)) {
     out.units = out.units.map((unit) => {
       const kept = pick(unit, ["name", "kind", "bom_ref", ...UNIT_FIELDS]);
-      if (isObject(kept?.where)) kept.where = pick(kept.where, ["here", "ssh_alias", "ssh_host", "host", "platform"]);
+      if (isObject(kept?.where)) kept.where = pick(kept.where, ["here", "ssh_alias", "ssh_host", "host", "platform", "aws_ecs"]);
+      // A container on ECS: its target's known fields only (Codex, K16 round 2).
+      if (isObject(kept?.where?.aws_ecs)) kept.where.aws_ecs = pick(kept.where.aws_ecs, AWS_ECS_KEYS);
       return kept;
     });
   }
@@ -207,19 +237,78 @@ function takeLockOrFail(root) {
   try {
     release = takeLock(root, FILE, { waitMs: 30_000 });
   } catch (error) {
-    fail(plain(error instanceof Error ? error.message : error));
+    fail(plain(redacted(String(error instanceof Error ? error.message : error))));
   }
   if (!release) fail(`Another run is saving ${FOLDER}/${FILE}; nothing was saved. Try again when it ends.`);
   return release;
+}
+
+/**
+ * `link` and `not-mine`: one detected unit's key saved where it belongs,
+ * under the lock, read and written whole (as `save`), and the file checked
+ * as every reader checks it before it is written (Codex, K14 round 4). A key
+ * is checked before the lock: a refusal writes nothing.
+ */
+function saveKey(root, file, command, options, json) {
+  const value = (flag) => {
+    const at = options.indexOf(flag);
+    return at === -1 ? null : options[at + 1] ?? null;
+  };
+  const key = value("--detected");
+  const name = command === "link" ? value("--instance") : null;
+  const unitName = command === "link" ? value("--unit") : null;
+  if (!key || options.length !== (command === "link" ? 6 : 2) || (command === "link" && (!name || !unitName))) fail(USAGE);
+  const refuse = (problem) => {
+    console.log(json ? JSON.stringify({ saved: false, problems: redacted([problem]) }, null, 2) : `Nothing was saved: ${plain(redacted(problem))}`);
+    process.exitCode = 1;
+  };
+  if (!DETECTED_KEY.test(key)) return refuse("the key is not a detected unit's key as detect.mjs prints it (kind:16 hex digits)");
+  takeLockOrFail(root);
+  const stack = readStack(file) ?? { version: VERSION, instances: [] };
+  const linked = stack.instances.flatMap((entry) => (isObject(entry) && Array.isArray(entry.units) ? entry.units.filter((unit) => isObject(unit) && unit.detected === key).map((unit) => `unit ${unit.name} of app instance ${entry.name}`) : []));
+  let next;
+  let replaced = null;
+  if (command === "link") {
+    const index = stack.instances.findIndex((entry) => isObject(entry) && entry.name === name);
+    if (index === -1) return refuse(`no saved app instance is named ${name}`);
+    if (savedProblems(stack.instances, index).length > 0) return refuse(`the saved answers of app instance ${name} are not valid: fix them with a save first`);
+    const units = stack.instances[index].units;
+    const at = units.findIndex((unit) => unit.name === unitName);
+    if (at === -1) return refuse(`app instance ${name} has no unit named ${unitName}`);
+    const kind = UNIT_KIND_OF[key.split(":")[0]];
+    if (units[at].kind !== kind) return refuse(`unit ${unitName} is a ${units[at].kind}; this detected unit can only be a ${kind}`);
+    // One detected unit may be in two app instances (one image in staging and in production), never twice in one.
+    const twin = units.find((unit, other) => other !== at && unit.detected === key);
+    if (twin) return refuse(`unit ${twin.name} of app instance ${name} is already linked to it`);
+    replaced = units[at].detected && units[at].detected !== key ? units[at].detected : null;
+    const instances = stack.instances.map((entry, other) => (other === index ? { ...entry, units: units.map((unit, i) => (i === at ? { ...unit, detected: key } : unit)) } : entry));
+    // A link is the person's newer word: the key leaves not_mine.
+    next = { version: VERSION, ...(stack.not_mine === undefined ? {} : { not_mine: stack.not_mine.filter((entry) => entry !== key) }), instances };
+  } else {
+    if (linked.length > 0) return refuse(`it is linked to ${linked.join(", ")}: it cannot also be not yours`);
+    next = { version: VERSION, not_mine: [...new Set([...(stack.not_mine ?? []), key])].sort(), instances: stack.instances };
+  }
+  const problems = fileProblems(next);
+  if (problems.length > 0) return refuse(problems[0]);
+  try {
+    writeInside(root, [FILE], `${JSON.stringify(next, null, 2)}\n`);
+  } catch (error) {
+    fail(plain(redacted(String(error instanceof Error ? error.message : error))));
+  }
+  const said = command === "link"
+    ? `unit ${unitName} of app instance ${name} is linked to the detected unit ${key}${replaced ? `, in place of ${replaced}` : ""}`
+    : `the detected unit ${key} is saved as not yours: detect will not offer it again`;
+  console.log(json ? JSON.stringify({ saved: true, file: redacted(file), key, ...(command === "link" ? { instance: redacted(name), unit: redacted(unitName), replaced } : { not_mine: true }) }, null, 2)
+    : `Saved ${plain(path.relative(root, file))}: ${plain(redacted(said))}.`);
 }
 
 function repositoryFile(argument) {
   if (!argument) fail(USAGE);
   const root = path.resolve(argument);
   try {
-    if (!lstatSync(root).isDirectory()) fail(`${plain(argument)} is not a folder.`);
+    if (!lstatSync(root).isDirectory()) fail(`${plain(redacted(argument))} is not a folder.`);
   } catch {
-    fail(`Cannot read ${plain(argument)}.`);
+    fail(`Cannot read ${plain(redacted(argument))}.`);
   }
   return { root, file: path.join(root, FOLDER, FILE) };
 }
@@ -234,7 +323,7 @@ function main(argv) {
     if (options.length > 0) fail(USAGE);
     const stack = readStack(file);
     if (!stack || stack.instances.length === 0) {
-      console.log(json ? JSON.stringify({ file, instances: [] }, null, 2) : `No saved answers in ${FOLDER}/${FILE}.`);
+      console.log(json ? JSON.stringify({ file: redacted(file), instances: [] }, null, 2) : `No saved answers in ${FOLDER}/${FILE}.`);
       process.exitCode = 1;
       return;
     }
@@ -244,10 +333,12 @@ function main(argv) {
       const problems = [...validate({ instance: stripRefs(instance) }).problems, ...refs[index]];
       return redacted({ ...known(instance), open_questions: problems.length === 0 ? openQuestions(instance) : [], problems });
     });
-    console.log(json ? JSON.stringify({ file, instances }, null, 2) : instances.map((instance) => describeShown(instance)).join("\n\n"));
+    console.log(json ? JSON.stringify({ file: redacted(file), instances }, null, 2) : instances.map((instance) => describeShown(instance)).join("\n\n"));
     process.exitCode = instances.some((instance) => instance.problems.length > 0) ? 1 : 0;
     return;
   }
+
+  if (command === "link" || command === "not-mine") return saveKey(root, file, command, options, json);
 
   if (command !== "save" || options[0] !== "--from" || !options[1]) fail(USAGE);
   if (!(options.length === 2 || (options.length === 4 && options[2] === "--expect" && /^[0-9a-f]{64}$/.test(options[3])))) fail(USAGE);
@@ -256,7 +347,7 @@ function main(argv) {
   try {
     draft = JSON.parse(readFileSync(options[1], "utf8"));
   } catch (error) {
-    fail(`Cannot read the draft ${plain(options[1])}: ${plain(error instanceof Error ? error.message : error)}`);
+    fail(`Cannot read the draft ${plain(redacted(options[1]))}: ${plain(redacted(String(error instanceof Error ? error.message : error)))}`);
   }
   // A bom-ref in the draft is refused before the saved answers fill it in.
   const own = validate(draft).problems.filter((problem) => problem.includes("bom_ref"));
@@ -283,9 +374,9 @@ function main(argv) {
   try {
     writeInside(root, [FILE], `${JSON.stringify(next, null, 2)}\n`);
   } catch (error) {
-    fail(plain(error instanceof Error ? error.message : error));
+    fail(plain(redacted(String(error instanceof Error ? error.message : error))));
   }
-  const out = { saved: true, file, instance: { ...saved, open_questions: openQuestions(saved) } };
+  const out = { saved: true, file: redacted(file), instance: { ...saved, open_questions: openQuestions(saved) } };
   // A host name is the server's address: kept out of the SBOM file, but in stack.json, which a team may commit.
   const named = saved.units.some((unit) => unit?.where?.ssh_host);
   const note = named ? `\nNote: ${plain(path.relative(root, file))} holds a host's name (ssh_host). It never goes into the SBOM file; commit stack.json only if that name may be read there.` : "";

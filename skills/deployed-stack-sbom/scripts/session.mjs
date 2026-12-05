@@ -10,10 +10,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { FOLDER } from "./files.mjs";
+import { awsLabel } from "./aws-ecs.mjs";
 import { commandList } from "./host-script.mjs";
 import { readDockerfile } from "./dockerfile.mjs";
 import { fail, fileName, plain } from "./cli.mjs";
-import { savedProblems } from "./stack.mjs";
+import { fileProblems, savedProblems } from "./stack.mjs";
 
 export { fail, fileName, onlyArgument, plain, redacted } from "./cli.mjs";
 export { DEFAULT_WATCH_URL, isWatchAddress, watchAddress } from "./stack.mjs";
@@ -51,6 +52,7 @@ export function loadInstance(root, name) {
   } catch {
     fail(`No saved answers in ${FOLDER}/stack.json: run scripts/answers.mjs first.`);
   }
+  if (fileProblems(stack).length > 0) fail(`The saved answers in ${FOLDER}/stack.json are not valid, so nothing was run: see scripts/answers.mjs show.`);
   const instances = Array.isArray(stack?.instances) ? stack.instances : [];
   const index = instances.findIndex((entry) => entry?.name === name);
   if (index === -1 || !Array.isArray(instances[index].units)) fail(`No saved app instance named ${plain(name)}: run scripts/answers.mjs show.`);
@@ -61,12 +63,26 @@ export function loadInstance(root, name) {
 /** The hosts an instance reaches, as the approved list names them. */
 export const hostsOf = (instance) => instance.units.filter((unit) => unit.kind === "host" && unit.where);
 export const hostLabel = (unit) => (unit.where.here ? "this machine" : unit.where.ssh_alias ?? unit.where.ssh_host);
+/** The containers on ECS an instance reads with an AWS profile (route J). */
+export const ecsUnitsOf = (instance) => instance.units.filter((unit) => unit.kind === "container" && unit.where?.aws_ecs);
 
-/** The instance's command list, refused unless the hash was passed or every host saved it. */
+/** The instance's command list: its hosts and its AWS profiles. */
+export const instanceList = (instance) => commandList(hostsOf(instance).map(hostLabel), ecsUnitsOf(instance).map((unit) => awsLabel(unit.where.aws_ecs)));
+
+/**
+ * Whether the person approved this list for the instance: every unit the list
+ * reaches (each host, each container on ECS) saved its hash. None to save it
+ * on: only the hash passed counts.
+ */
+export function listSaved(instance, list) {
+  const reached = [...hostsOf(instance), ...ecsUnitsOf(instance)];
+  return reached.length > 0 && reached.every((unit) => unit.approved_commands === list.hash);
+}
+
+/** The instance's command list, refused unless the hash was passed or every unit it reaches saved it. */
 export function approvedList(instance, approved) {
-  const hosts = hostsOf(instance);
-  const list = commandList(hosts.map(hostLabel));
-  const saved = hosts.length > 0 && hosts.every((unit) => unit.approved_commands === list.hash);
+  const list = instanceList(instance);
+  const saved = listSaved(instance, list);
   if (approved !== list.hash && !saved) fail("The command list was not approved, or it changed: run scripts/probe.mjs with --dry-run, show the list, and pass its hash.");
   return list;
 }

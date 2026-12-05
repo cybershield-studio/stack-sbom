@@ -17,6 +17,25 @@ repository. The next run reuses them and asks only what is still open, or
 what changed in the repository. It never reads a `.env` file or the
 value of an environment variable.
 
+**Define your app instances.** An app instance is your view of one
+deployed stack: for example a container image on your EC2 instance plus
+your Vercel application. The skill lists the deployable units your files
+show: each Compose service, each platform application, and each image built
+from a Dockerfile that no file deploys ("built here, deployed where?").
+Your coding agent proposes how they group into app instances; you confirm,
+split or merge, and you name what no file shows, such as the host. Each
+saved unit remembers the detected unit it came from. On later runs the
+skill says only what changed: a unit in no app instance yet (it asks once:
+add it, not now, or not mine), a unit that may be one you saved (it asks),
+or a saved unit whose file is gone (said once; nothing is removed). An image
+on Amazon ECS is read with your own AWS profile, by fixed, read-only AWS CLI
+calls you approve: they say which image a task runs, or which one ECS starts
+next, and Syft reads that image from ECR with a token the AWS CLI gives for
+that one read. An image on another cloud container service, such as Cloud
+Run, cannot be collected yet. Source you clone on a VM and run there is an
+application on that host: its lockfile is read at the commit checked out
+there, and the host's own packages over ssh.
+
 **Check each part.** With your approval of a printed command list, the skill
 runs fixed, read-only probes here and over your own ssh: the host's release
 and package database, whether Docker runs without `sudo`, which containers

@@ -12,7 +12,8 @@
  *
  * - a collected container: Syft's components, `file` entries left out, every
  *   `bom-ref` and edge prefixed with the unit, and its facts as properties:
- *   `exposure`, `evidence` (`running`: read by the digest that runs),
+ *   `exposure`, `evidence` (`running`: read by the digest that runs;
+ *   `deployed`: on ECS, the digest ECS will start next, when no task runs),
  *   `image_source` (the person's answer), `image_ref` (a published image,
  *   with its tag, never a private registry), `image_base` (an image the person
  *   builds: the final FROM of its Dockerfile at the commit the image's
@@ -52,6 +53,12 @@ const UNIT_TYPE = { host: "platform", container: "container", application: "appl
 /** Guide §6.5: a development dependency compiled into the app ships; no file says which, so the person names them. */
 const DEV_NOTE = "development dependencies are left out: name any the build compiles into the app as dev_shipped (references/questions.md)";
 const PLATFORM_NOTE = "the platform's OS and CPU are not known, so packages the lockfile has for every platform are kept (guide §6.5 step 3)";
+/** Source run on a host (amendment 2026-12-04 §11.4): what the lockfile cannot say. The lockfile is not read for the host's OS and CPU either (Codex, K17 round 3). */
+const HOST_PLATFORM_NOTE = "the host's OS and CPU are not used to choose the lockfile's packages, so packages it has for every platform are kept (guide §6.5 step 3)";
+const HOST_APP_NOTES = [
+  "read from the lockfile at the commit you gave: packages installed on the host without it (an unpinned requirements file, an npm install with no lockfile) are not seen",
+  "a language runtime installed outside the host's package manager (Node.js from nvm, Python from pyenv) is in no unit: name it to us if it matters",
+];
 
 const prop = (name, value) => ({ name: `cybershield:${name}`, value: String(value) });
 
@@ -170,7 +177,10 @@ function containerUnit(root, unit, collected, folder, remote) {
   const notes = [];
   const properties = [];
   if (unit.exposure) properties.push(prop("exposure", unit.exposure));
-  properties.push(prop("evidence", "running"));
+  // Route J gives `deployed` when no task ran: what ECS will start next (amendment 2026-12-04 §3.6, decision 24).
+  const evidence = collected.evidence === "deployed" ? "deployed" : "running";
+  properties.push(prop("evidence", evidence));
+  if (evidence === "deployed") notes.push("read from what ECS will start next: no task of it ran when it was collected");
   const { source, why: sourceWhy } = checkedSource(unit, collected, remote);
   if (source) properties.push(prop("image_source", source));
   else if (sourceWhy) notes.push(`image_source left out: ${sourceWhy}`);
@@ -203,6 +213,7 @@ function containerUnit(root, unit, collected, folder, remote) {
   const start = startCommand(collected.entrypoint, collected.cmd);
   if (start && privateKinds(start).length === 0) properties.push(prop("start_command", start));
   else if (start) notes.push("start_command left out: it holds something that looks like a secret or a private address");
+  else if (collected.start_unknown) notes.push("start_command left out: the schedule has an input, which can change the command, and the skill does not read it");
   // A bundled JavaScript app compiles its npm packages into its own files, where an image scan does not see them (guide §6.7):
   // the lockfile's closure at the commit the image names, the app's own copies in the image kept, not added twice.
   if (collected.lock_file) {
@@ -376,7 +387,8 @@ function main(argv) {
       }
       units.push(app.unit);
       dependencies.push(...app.edges);
-      summary.push({ unit: unit.name, status: "collected", packages: app.unit.components.length, notes: [...(Array.isArray(unit.dev_shipped) && unit.dev_shipped.length > 0 ? [] : [DEV_NOTE]), PLATFORM_NOTE] });
+      const onHost = typeof unit.where?.host === "string";
+      summary.push({ unit: unit.name, status: "collected", packages: app.unit.components.length, notes: [...(Array.isArray(unit.dev_shipped) && unit.dev_shipped.length > 0 ? [] : [DEV_NOTE]), ...(onHost ? [HOST_PLATFORM_NOTE, ...HOST_APP_NOTES] : [PLATFORM_NOTE])] });
     } else if (entry.status === "collected" && unit.kind === "host") {
       let host;
       try {
@@ -398,7 +410,8 @@ function main(argv) {
       summary.push({ unit: unit.name, status: "collected", packages: built.unit.components.filter((component) => typeof component.purl === "string").length, notes: built.notes });
     } else {
       units.push(notCollectedUnit(unit, entry));
-      summary.push({ unit: unit.name, status: "not collected", code: entry.code, reason: entry.reason });
+      // The runtime note holds for every application on a host, collected or not (Codex, K17 round 2).
+      summary.push({ unit: unit.name, status: "not collected", code: entry.code, reason: entry.reason, ...(unit.kind === "application" && typeof unit.where?.host === "string" ? { notes: [HOST_APP_NOTES[1]] } : {}) });
     }
   }
 
@@ -408,7 +421,8 @@ function main(argv) {
     rmSync(path.join(root, ".deployed-stack-sbom", "out", `${recordName(instance)}.cdx.json`), { force: true });
     rmSync(path.join(root, ".deployed-stack-sbom", "out", `${recordName(instance)}.build.json`), { force: true });
     const shown = redacted(summary);
-    console.log(json ? JSON.stringify({ file: null, units: shown }, null, 2) : ["No file written: no part was collected.", ...shown.map((entry) => `  - ${plain(entry.unit)}: ${entry.status === "collected" ? "no packages" : `not collected (${entry.code}): ${plain(entry.reason)}`}`), "", "Offer the gap report: node scripts/gap-report.mjs <repository> --instance <name>"].join("\n"));
+    // Each entry's notes too, as when a file is written (Codex, K17 round 4).
+    console.log(json ? JSON.stringify({ file: null, units: shown }, null, 2) : ["No file written: no part was collected.", ...shown.flatMap((entry) => [`  - ${plain(entry.unit)}: ${entry.status === "collected" ? "no packages" : `not collected (${entry.code}): ${plain(entry.reason)}`}`, ...(entry.notes ?? []).map((note) => `      ${plain(note)}`)]), "", "Offer the gap report: node scripts/gap-report.mjs <repository> --instance <name>"].join("\n"));
     process.exitCode = 1;
     return;
   }

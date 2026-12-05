@@ -11,6 +11,15 @@
  * parts of each stack for the person to confirm. A proposal is never an
  * answer: the person says what really runs (design §5.4, question 3).
  *
+ * It also lists the deployable units the files show (amendment 2026-12-04,
+ * §10): each Compose service, each platform application, and each image
+ * built from a Dockerfile that no file deploys. It proposes no app instance:
+ * the person makes those, in a conversation with the agent. With saved
+ * answers it sets each detected unit beside the saved units (§10.2): linked,
+ * built for one, may be one, in no app instance yet, or not the person's;
+ * and a saved unit whose file is gone or that no file describes. The only
+ * saved-answers file it reads is `.deployed-stack-sbom/stack.json`.
+ *
  * Never read: a `.env` file, or the value of any environment variable. Of a
  * Compose file's `environment`, only the names are kept, to name the managed
  * services the stack uses by kind (design §12, decision 18). Every string it
@@ -19,9 +28,11 @@
  * Exit: 0 something found, 1 nothing found, 2 a usage or read error.
  */
 
+import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fail, onlyArgument, plain, redacted } from "./cli.mjs";
+import { UNIT_KIND_OF, fileProblems, isObject, savedProblems } from "./stack.mjs";
 import { coverageFor } from "./reader.mjs";
 import { readDockerfile } from "./dockerfile.mjs";
 import { LOCKFILE_NAMES } from "./lockfile.mjs";
@@ -76,6 +87,42 @@ const PLATFORM_FILES = {
   "render.yaml": "Render",
   Procfile: "a Procfile platform (Heroku or similar)",
 };
+
+/**
+ * Render: each service of the blueprint on its own, a `- ` item of the list.
+ * A docker service builds its `dockerfilePath`, else `Dockerfile`, inside its
+ * `rootDir` (Codex, K14 round 4).
+ */
+function renderDockerfiles(text) {
+  const out = [];
+  // Split at the services' own indent only: a list inside a service (`envVars:`) is part of it.
+  const indent = text.match(/^( *)-\s+\S/m)?.[1];
+  if (indent === undefined) return out;
+  for (const block of text.split(new RegExp(`^${indent}-\\s+`, "m")).slice(1)) {
+    if (!/^\s*(?:runtime|env):\s*["']?docker\b/m.test(block)) continue;
+    const value = (name) => block.match(new RegExp(`(?:^|\\n)\\s*${name}:\\s*["']?([^"'\\s#]+)`))?.[1];
+    out.push(path.posix.join(value("rootDir") ?? ".", value("dockerfilePath") ?? "Dockerfile"));
+  }
+  return out;
+}
+
+/**
+ * The Dockerfiles a platform file says the platform builds, relative to its
+ * folder: claimed, never an orphan (Codex, K14 rounds 1 and 2). Only on the
+ * file's word: Fly.io builds the folder's Dockerfile unless the file names an
+ * image; Render only with the docker runtime; Railway unless another builder
+ * is named. A `dockerfile` or `dockerfilePath` names another one. Read by
+ * line: no value leaves this function but a path.
+ */
+function platformDockerfiles(platform, text) {
+  const named = (pattern) => [...text.matchAll(pattern)].map((match) => match[1]);
+  if (platform === "Fly.io") return /^\s*image\s*=/m.test(text) ? [] : [named(/^\s*dockerfile\s*=\s*["']([^"']+)["']/gm)[0] ?? "Dockerfile"];
+  // A named Dockerfile replaces the default one; it does not add to it (Codex, K14 round 3).
+  const orDefault = (paths) => (paths.length > 0 ? paths : ["Dockerfile"]);
+  if (platform === "Render") return renderDockerfiles(text);
+  if (platform === "Railway") return /builder["']?\s*[:=]\s*["']?(?!DOCKERFILE)[A-Z]/i.test(text) ? [] : orDefault(named(/dockerfilePath["']?\s*[:=]\s*["']([^"']+)["']/g));
+  return [];
+}
 
 /** Reverse-proxy configuration: evidence for the exposure question (design §12, decision 17). Named here; read in a later slice. */
 const PROXY_FILES = [
@@ -199,7 +246,10 @@ function flowList(value) {
  */
 function readCompose(text) {
   const lines = text.split(/\r?\n/).map((raw) => stripComment(raw).replace(/\s+$/, ""));
-  const partial = /(?:^|\s)(?:&|\*)[\w-]+|<<:|^\s*extends:/m.test(lines.join("\n")) ? "uses YAML anchors, merge keys or extends" : null;
+  // `services: { api: { build: . } }`, the flow form, is not read: said, so its builds are not taken as none (Codex, K14 round 4).
+  const partial = /(?:^|\s)(?:&|\*)[\w-]+|<<:|^\s*extends:/m.test(lines.join("\n")) ? "uses YAML anchors, merge keys or extends"
+    : lines.some((line) => /^services:\s*\S/.test(line)) ? "lists its services in flow form, which this reader does not read" : null;
+  let flowService = false;
   const services = [];
   let inServices = false;
   let serviceIndent = null;
@@ -222,7 +272,10 @@ function readCompose(text) {
     if (!inServices) continue;
     serviceIndent ??= indent;
     if (indent === serviceIndent) {
-      const name = content.match(/^([\w.-]+):\s*$/)?.[1];
+      // `"web":` is a service too (Codex, K14b round 3).
+      const name = content.match(/^(["']?)([\w.-]+)\1:\s*$/)?.[2];
+      // `api: { build: ./api }`, one service in flow form: not read, so said (Codex, K14 round 6).
+      if (!name && /^(["']?)[\w.-]+\1:\s*\{/.test(content)) flowService = true;
       service = name ? { name, image: null, build: null, ports: [], environment: [], envFiles: 0 } : null;
       if (service) services.push(service);
       section = null;
@@ -246,6 +299,11 @@ function readCompose(text) {
     }
     else if (name === "build") {
       service.build = { context: value.trim() ? unquote(value) : null, dockerfile: null };
+      // `build: { context: ./api, dockerfile: Dockerfile.prod }`, the flow form (Codex, K14 round 1).
+      if (value.trim().startsWith("{")) {
+        service.build.context = null;
+        for (const entry of flowList(value)) readSectionLine(service, "build", entry, 0, () => null, () => {});
+      }
       if (!value.trim()) section = "build";
     } else if (name === "ports" || name === "environment") {
       if (value.trim().startsWith("[")) {
@@ -263,7 +321,7 @@ function readCompose(text) {
     entry.ports = entry.ports.filter(Boolean);
     entry.environment = [...new Set(entry.environment.filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)))].sort();
   }
-  return { services, partial };
+  return { services, partial: partial ?? (flowService ? "writes a service in flow form, which this reader does not read" : null) };
 }
 
 function readSectionLine(service, section, content, indent, getItem, setItem) {
@@ -271,6 +329,8 @@ function readSectionLine(service, section, content, indent, getItem, setItem) {
     const key = content.match(/^([\w-]+):\s*(.*)$/);
     if (key?.[1] === "context") service.build.context = unquote(key[2]);
     if (key?.[1] === "dockerfile") service.build.dockerfile = unquote(key[2]);
+    // An inline Dockerfile is in the Compose file: it claims no file on disk (Codex, K14 round 4).
+    if (key?.[1] === "dockerfile_inline") service.build.inline = true;
     return;
   }
   if (section === "env_file") {
@@ -392,6 +452,7 @@ function detect(root) {
   const platforms = [];
   const proxies = [];
   const deployScripts = [];
+  const platformBuilds = new Map();
   for (const file of files) {
     const lock = Object.hasOwn(LOCKFILES, file.name) ? LOCKFILES[file.name] : null;
     if (lock) {
@@ -399,7 +460,13 @@ function detect(root) {
       lockfiles.push({ path: file.path, tool: lock.tool, exactVersions: lock.exact, compared: coverageFor(lock.type, null).compared, read: LOCKFILE_NAMES.includes(file.name) });
       continue;
     }
-    if (Object.hasOwn(PLATFORM_FILES, file.name)) platforms.push({ path: file.path, platform: PLATFORM_FILES[file.name] });
+    if (Object.hasOwn(PLATFORM_FILES, file.name)) {
+      platforms.push({ path: file.path, platform: PLATFORM_FILES[file.name] });
+      // An unread platform file claims nothing: it is said beside each image it may build (Codex, K14b round 5).
+      const text = readText(root, file);
+      const builds = text === null ? null : platformDockerfiles(PLATFORM_FILES[file.name], text);
+      if (builds === null || builds.length > 0) platformBuilds.set(file.path, builds);
+    }
     else if (COMPOSE_FILE.test(file.name)) {
       const text = readText(root, file);
       compose.push(text === null ? { path: file.path, services: [], partial: "not read: too large or unreadable" } : { path: file.path, ...readCompose(text) });
@@ -476,13 +543,238 @@ function detect(root) {
       envFiles: 0,
     });
   }
-  return { partial, lockfiles, dockerfiles, compose: compose.map(({ path: where, services, partial: part }) => ({ path: where, services: services.length, partial: part })), platforms, proxies, deployScripts, stacks };
+  const units = unitsOf(root, { stacks, compose, dockerfiles, deployScripts, platformBuilds });
+  // A Compose file read in part may hold a linked service this script did not read (Codex, K14b round 4).
+  const savedUnits = compare(units, readSaved(root), partial !== null || compose.some((file) => file.partial !== null));
+  return { partial, lockfiles, dockerfiles, compose: compose.map(({ path: where, services, partial: part }) => ({ path: where, services: services.length, partial: part })), platforms, proxies, deployScripts, stacks, detectedUnits: units.map(({ builds: _builds, folder: _folder, platform: _platform, ...rest }) => rest), savedUnits };
+}
+
+/** The routes of the support matrix: what a detected unit would be collected by, and what each needs. */
+const ROUTES = JSON.parse(readFileSync(new URL("../routes.json", import.meta.url), "utf8")).rows;
+
+const KIND_WORDS = { container: "container", application: "application", image: "image built here" };
+
+
+/**
+ * A detected unit's key: its kind and a hash of what defines it (the Compose
+ * file and the service's name, the platform file, the Dockerfile), never its
+ * name guess and never a deploy script attached to it: either may change,
+ * and a saved link or "not mine" would be lost (amendment §10.3).
+ */
+const unitKey = (kind, defining) => `${kind}:${createHash("sha256").update(defining.join("\n")).digest("hex").slice(0, 16)}`;
+
+/** The Dockerfile a Compose service builds, as a repository path, or null when it is outside the repository or not a file here. */
+function builtDockerfile(composePath, build) {
+  if (build.inline) return null;
+  // `.\api` from a Windows machine is `./api` (Codex, K14 round 1).
+  const context = (build.context ?? ".").replace(/\\/g, "/");
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(context) || /^git@/.test(context) || path.posix.isAbsolute(context)) return null;
+  const dockerfile = (build.dockerfile ?? "Dockerfile").replace(/\\/g, "/");
+  if (path.posix.isAbsolute(dockerfile)) return null;
+  const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(composePath), context, dockerfile));
+  return resolved.startsWith("../") || resolved === ".." ? null : resolved;
+}
+
+/** The routes for one kind of part: each row's id, route letter and what it needs. */
+const routesFor = (kind, where = null) => ROUTES.filter((row) => row.kind === kind && (where === null || row.where === where)).map((row) => ({ id: row.id, route: row.route, part: row.kind, needs: row.needs }));
+
+/** A folder's own name, as an image's name guess; the repository's for the root. */
+const folderName = (root, folder) => (folder === "." || folder === "" ? path.basename(root) : path.posix.basename(folder));
+
+/** Where an image runs is the person's answer, so its route follows it (amendment §10.3). */
+const IMAGE_ROUTE_BASIS = "it follows where the person says the image runs: on a Docker host they reach, B; on Amazon ECS, J; on another cloud container service (Cloud Run, Azure Container Apps, App Runner), none yet";
+
+/**
+ * The deployable units the files show (amendment §10.1): each Compose
+ * service, each platform application, and each image built from a
+ * Dockerfile that no file deploys, "built here, deployed where?" (§2.3 rule
+ * 1). Never an app instance: the person makes those. A deploy script joins an
+ * image when it is in the Dockerfile's folder or below; for a Dockerfile at
+ * the root, in the root folder only. A script is never read (K15 reads them).
+ */
+function unitsOf(root, { stacks, compose, dockerfiles, deployScripts, platformBuilds }) {
+  const units = [];
+  const claimed = new Set();
+  for (const file of compose) {
+    for (const service of file.services) {
+      const built = service.build ? builtDockerfile(file.path, service.build) : null;
+      if (built) claimed.add(built);
+      if (file.services.length > 0 && stacks.some((stack) => stack.from === file.path)) {
+        units.push({
+          key: unitKey("container", [file.path, service.name]), name: service.name, kind: "container", from: file.path, service: service.name, group: file.path,
+          evidence: [file.path], confidence: "declared", routes: routesFor("container", "host"), routeBasis: null, builds: built,
+        });
+      }
+    }
+  }
+  for (const stack of stacks) {
+    const platform = stack.parts.find((part) => part.kind === "application");
+    if (!platform) continue;
+    if (stack.from === "the lockfiles") {
+      // No platform file: one application, named by no file; its key is fixed, so a new lockfile is the same unit (Codex, K14 plan review).
+      units.push({ key: unitKey("application", ["the lockfiles"]), name: "the application", kind: "application", from: "the lockfiles", service: null, group: null, evidence: platform.lockfiles, confidence: "inferred", routes: routesFor("application"), routeBasis: "the files name no platform: ask where it runs", folder: null, platform: null });
+      continue;
+    }
+    for (const built of platformBuilds.get(stack.from) ?? []) {
+      const resolved = builtDockerfile(stack.from, { context: ".", dockerfile: built });
+      if (resolved) claimed.add(resolved);
+    }
+    units.push({
+      key: unitKey("application", [stack.from]), name: platform.folder === "." ? `the application on ${platform.platform}` : `the application on ${platform.platform}, ${platform.folder}`, kind: "application", from: stack.from, service: null, group: stack.from,
+      evidence: [stack.from], confidence: "declared", routes: routesFor("application"), routeBasis: null, folder: platform.folder, platform: platform.platform,
+    });
+  }
+  // A Compose file read in part, or a platform file not read, may build a Dockerfile this script did not see it build (Codex, K14 round 1, K14b round 5).
+  const unread = [...compose.filter((file) => file.partial !== null).map((file) => file.path), ...[...platformBuilds].filter(([, builds]) => builds === null).map(([file]) => file)];
+  for (const file of dockerfiles) {
+    if (claimed.has(file.path)) continue;
+    const folder = path.posix.dirname(file.path);
+    const scripts = deployScripts.filter((script) => (folder === "." ? path.posix.dirname(script) === "." : script.startsWith(`${folder}/`)));
+    const beside = dockerfiles.filter((other) => other.path !== file.path && path.posix.dirname(other.path) === folder && claimed.has(other.path)).map((other) => other.path);
+    units.push({
+      key: unitKey("image", [file.path]), name: folderName(root, folder), kind: "image", from: file.path, service: null, group: null,
+      evidence: [file.path, ...scripts], confidence: "inferred", routes: routesFor("container"), routeBasis: IMAGE_ROUTE_BASIS, claimedBeside: beside, readInPart: unread,
+    });
+  }
+  return units;
+}
+
+/** `cybershield-prod` → ["cybershield", "prod"]: the words of a name, three letters or more, to compare names that differ. */
+const words = (name) => String(name).toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 3);
+const ENVIRONMENT_WORDS = { production: ["prod", "production", "prd"], staging: ["staging", "stage", "stg"], development: ["dev", "development"] };
+
+/**
+ * Why a saved unit with no link may be the detected unit: the same name, a
+ * shared word, the same Dockerfile built, the same platform folder. Each says
+ * what is built or named, not where it runs, so it is never more than "may
+ * be" (Codex, K14 plan review). Null when nothing points to it.
+ */
+function doubtOf(detected, saved) {
+  // An image is named by its folder: a saved container of that name, or with a word of it, may be the image (Codex, K14b round 3).
+  if (detected.kind === "image" && saved.kind === "container") {
+    if (saved.name === detected.name) return `the same name as the image's folder, ${detected.name}`;
+    const shared = words(detected.name).filter((word) => words(saved.name).includes(word));
+    return shared.length > 0 ? `a name that shares ${shared.length === 1 ? "the word" : "the words"} ${shared.join(", ")} with the image's folder` : null;
+  }
+  if (detected.kind === "container" && saved.kind === "container") {
+    if (saved.name === detected.name) return "the same name";
+    if (detected.builds && saved.dockerfile === detected.builds) return `both built from ${detected.builds}`;
+    const shared = words(detected.name).filter((word) => words(saved.name).includes(word));
+    return shared.length > 0 ? `names that share ${shared.length === 1 ? "the word" : "the words"} ${shared.join(", ")}` : null;
+  }
+  if (detected.kind === "application" && saved.kind === "application") {
+    if (detected.folder === null) return "an application, and the files name no platform";
+    if (saved.folder === detected.folder) return `the same folder, ${detected.folder}`;
+    // A folder renamed or moved keeps its name: the folder's name against the unit's (Codex, K14b round 4).
+    const folder = detected.folder === "." ? null : path.posix.basename(detected.folder);
+    const shared = folder ? words(folder).filter((word) => words(saved.name).includes(word)) : [];
+    if (shared.length > 0) return `a name that shares ${shared.length === 1 ? "the word" : "the words"} ${shared.join(", ")} with the folder ${detected.folder}`;
+    // The platform alone only when the saved unit names no folder: two folders on one platform are two applications (Codex, K14b round 2).
+    return !saved.folder && saved.where?.platform === detected.platform ? `the same platform, ${detected.platform}, and no folder saved` : null;
+  }
+  return null;
+}
+
+/**
+ * An image's doubt from a Compose file read in part that may build it: every
+ * saved container with no link, since a service this script did not read may
+ * be any of them (Codex, K14b round 2). More questions, never a new asset that
+ * is already saved.
+ */
+function builderDoubts(image, savedUnits, unlinked) {
+  const file = image.readInPart?.[0];
+  if (!file) return [];
+  return savedUnits.filter(({ unit }) => unit.kind === "container" && unlinked(unit)).map((entry) => ({ ...entry, basis: `${file} was read in part, and may build it` }));
+}
+
+/** The saved answers, when there are any: the app instances, the keys the person said are not theirs, or why they cannot be compared. */
+function readSaved(root) {
+  const folder = path.join(root, ".deployed-stack-sbom");
+  const file = path.join(folder, "stack.json");
+  let text;
+  try {
+    // A link is never followed: a repository could point stack.json at a .env file (Codex, K14 round 5).
+    if (lstatSync(folder).isSymbolicLink() || !lstatSync(folder).isDirectory()) return { problem: "the saved-answers folder is a link or not a folder: it was not read" };
+  } catch {
+    return null;
+  }
+  try {
+    const stat = lstatSync(file);
+    if (!stat.isFile()) return { problem: "the saved answers are a link or not a file: they were not read" };
+    if (stat.size > MAX_FILE_BYTES) return { problem: "the saved answers are too large: they were not read" };
+    text = readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+  let stack;
+  try {
+    stack = JSON.parse(text);
+  } catch {
+    return { problem: "the saved answers are not JSON: run scripts/answers.mjs show" };
+  }
+  if (!isObject(stack) || !Array.isArray(stack.instances)) return { problem: "the saved answers are not a saved-answers file: run scripts/answers.mjs show" };
+  if (fileProblems(stack).length > 0 || stack.instances.some((_, index) => savedProblems(stack.instances, index).length > 0)) {
+    return { problem: "the saved answers are not valid: run scripts/answers.mjs show, and fix them first" };
+  }
+  return { instances: stack.instances, notMine: stack.not_mine ?? [] };
+}
+
+/**
+ * Each detected unit set beside the saved units (amendment §10.2): `linked`
+ * when a saved unit holds its key; `built_for` when a saved unit names the
+ * image's Dockerfile; `not_mine`; `maybe` when a saved unit with no link may
+ * be it; else `not_linked`. Then the saved units: `gone` when their link
+ * names no detected unit, `unexplained` when no detected unit is or may be
+ * them. A host has no file, so it is neither. Nothing is removed.
+ */
+function compare(units, saved, readInPart = false) {
+  if (saved === null) return { compared: false, problem: null, gone: [], unexplained: [] };
+  if (saved.problem) return { compared: false, problem: saved.problem, gone: [], unexplained: [] };
+  const savedUnits = saved.instances.flatMap((instance) => instance.units.map((unit) => ({ appInstance: instance.name, environment: instance.environment, unit })));
+  const ref = ({ appInstance, unit }) => ({ appInstance, unit: unit.name });
+  const touched = new Set();
+  const touch = (entry) => touched.add(`${entry.appInstance}\n${entry.unit.name}`);
+  const keys = new Set(units.map((unit) => unit.key));
+  // A saved unit whose link names no detected unit any more is unlinked for the doubts: its file may now be a Compose service (Codex, K14b round 1).
+  const unlinked = (unit) => !unit.detected || !keys.has(unit.detected);
+  const dangling = savedUnits.filter(({ unit }) => unit.detected && !keys.has(unit.detected));
+  // The services first: an image a Compose file read in part may build follows what its services are.
+  for (const detected of [...units.filter((unit) => unit.kind !== "image"), ...units.filter((unit) => unit.kind === "image")]) {
+    const linked = savedUnits.filter(({ unit }) => unit.detected === detected.key);
+    const builtFor = detected.kind === "image" ? savedUnits.filter(({ unit }) => unit.kind === "container" && unit.dockerfile === detected.from) : [];
+    const maybe = [
+      ...savedUnits.filter(({ unit }) => unlinked(unit)).map((entry) => ({ ...entry, basis: doubtOf(detected, entry.unit) })).filter((entry) => entry.basis !== null),
+      ...(detected.kind === "image" ? builderDoubts(detected, savedUnits, unlinked) : []),
+      ...dangling.filter(({ unit }) => unit.kind === UNIT_KIND_OF[detected.kind]).map((entry) => ({ ...entry, basis: "its saved link names a unit the files no longer show: it may be this one" })),
+    ].filter((entry, index, all) => all.findIndex((other) => other.appInstance === entry.appInstance && other.unit === entry.unit) === index);
+    // Last, when nothing else points anywhere: an app instance's environment in a container's name, as a doubt for its containers with no link (Codex, K14b round 4).
+    if (maybe.length === 0 && detected.kind !== "application") {
+      const named = (environment) => (ENVIRONMENT_WORDS[environment] ?? []).find((word) => words(detected.name).includes(word));
+      maybe.push(...savedUnits.filter(({ unit, environment }) => unit.kind === "container" && unlinked(unit) && named(environment))
+        .map((entry) => ({ ...entry, basis: `its app instance's environment, ${entry.environment}, is in the name ${detected.name}` })));
+    }
+    if (linked.length > 0) detected.status = { status: "linked", units: linked.map(ref) };
+    else if (builtFor.length > 0) detected.status = { status: "built_for", units: builtFor.map(ref) };
+    else if (saved.notMine.includes(detected.key)) detected.status = { status: "not_mine" };
+    else if (maybe.length > 0) detected.status = { status: "maybe", units: maybe.map((entry) => ({ ...ref(entry), basis: entry.basis })) };
+    else detected.status = { status: "not_linked" };
+    for (const entry of [...linked, ...builtFor]) touch(entry);
+    // A unit the person said is not theirs explains no saved unit (Codex, K14 round 2).
+    if (detected.status.status !== "not_mine") for (const entry of maybe) touch(entry);
+  }
+  return {
+    compared: true,
+    problem: null,
+    // With the repository read in part, a file not found may be in the part not read (Codex, K14b round 3).
+    gone: savedUnits.filter(({ unit }) => unit.detected && !keys.has(unit.detected)).map((entry) => ({ ...ref(entry), detected: entry.unit.detected, readInPart })),
+    unexplained: savedUnits.filter(({ appInstance, unit }) => unit.kind !== "host" && !unit.detected && !touched.has(`${appInstance}\n${unit.name}`)).map(ref),
+  };
 }
 
 /** Every string the output holds, with a value the privacy check flags replaced by its kinds. */
 
 function printText(root, out) {
-  const lines = [`Repository: ${plain(root)}`];
+  const lines = [`Repository: ${plain(redacted(root))}`];
   if (out.partial) lines.push(`Read in part: ${plain(out.partial)}.`);
   const list = (title, items, show) => {
     if (items.length === 0) return;
@@ -513,8 +805,54 @@ function printText(root, out) {
     }
     if (stack.envFiles > 0) lines.push(`  ${stack.envFiles} env_file entr${stack.envFiles === 1 ? "y" : "ies"} not read: the variables they set, and the services those name, are not listed.`);
   }
+  printUnits(lines, out);
   lines.push("", "These are proposals. Ask the person to confirm each part.");
   console.log(lines.join("\n"));
+}
+
+/** What each route letter needs, said once for the letter: a host's three rows are one choice. */
+function routeLine(routes, basis) {
+  const byLetter = new Map();
+  for (const row of routes) byLetter.set(row.route, [...(byLetter.get(row.route) ?? []), row]);
+  const said = [...byLetter].map(([letter, rows]) => `${letter} (needs ${rows.map((row) => row.needs).join("; or ")})`).join(", ");
+  return basis ? `Route: ${plain(basis)}${said ? `. ${plain(said)}` : ""}.` : `Route: ${plain(said)}.`;
+}
+
+const HOST_ROUTES = ROUTES.filter((row) => row.kind === "host").map((row) => ({ route: row.route, needs: row.needs }));
+const refText = (entry) => `unit ${plain(entry.unit)} of app instance ${plain(entry.appInstance)}`;
+
+function printUnits(lines, out) {
+  // The saved units are said even when the files show no unit any more (Codex, K14b round 1).
+  if (out.detectedUnits.length > 0) lines.push("", "Deployable units found (proposals: only the person puts a unit in an app instance, and only the person names a host, an EC2 instance or a VM):");
+  const groups = [...new Set(out.detectedUnits.map((unit) => unit.group))];
+  for (const group of groups) {
+    const members = out.detectedUnits.filter((unit) => unit.group === group);
+    if (group === null) lines.push("  Images built here that no file deploys, and units no file places:");
+    else if (members[0].kind === "container") lines.push(`  From ${plain(group)}: containers this file runs together, often on one host. Which host or hosts is not in the files: ask. The host's ${routeLine(HOST_ROUTES, null).replace(/^Route/, "route")}`);
+    else lines.push(`  From ${plain(group)}:`);
+    for (const unit of members) {
+      const scripts = unit.evidence.filter((file) => file !== unit.from);
+      const from = unit.kind === "image" ? `, from ${plain(unit.from)}${scripts.length > 0 ? `; deploy script${scripts.length === 1 ? "" : "s"} in its folder, not read: ${scripts.map(plain).join(", ")}` : ""}` : "";
+      lines.push(`    - ${plain(unit.name)} (${KIND_WORDS[unit.kind]}; ${unit.confidence})${from}`);
+      if (unit.readInPart?.length > 0) lines.push(`        ${unit.readInPart.map(plain).join(", ")} ${unit.readInPart.length === 1 ? "was" : "were"} read in part, and may build it: ask.`);
+      if (unit.claimedBeside?.length > 0) lines.push(`        Beside it, ${unit.claimedBeside.map(plain).join(", ")} is built by a Compose service or a platform; this one is built by none.`);
+      lines.push(`        ${routeLine(unit.routes, unit.routeBasis)}`);
+      const status = unit.status;
+      if (status?.status === "linked") lines.push(`        In ${status.units.map(refText).join("; and in ")}.`);
+      else if (status?.status === "built_for") lines.push(`        Built for ${status.units.map(refText).join("; and for ")} (its saved Dockerfile).`);
+      else if (status?.status === "not_mine") lines.push("        The person said it is not theirs: do not offer it.");
+      else if (status?.status === "maybe") lines.push(`        May be ${status.units.map((entry) => `${refText(entry)} (${plain(entry.basis)})`).join(", or ")}. Ask; never offer it as new.`);
+      else if (status?.status === "not_linked") lines.push("        In no app instance yet: ask once (add it to an app instance, make a new app instance, not now, or not mine).");
+      lines.push(`        Key: ${plain(unit.key)}`);
+    }
+  }
+  const saved = out.savedUnits;
+  if (saved.problem) lines.push("", `Units not set beside the saved app instances: ${plain(saved.problem)}.`);
+  for (const entry of saved.gone) {
+    const said = entry.readInPart ? "its file was not found, but the repository was read in part: it may be in the part not read" : "its file is gone";
+    lines.push("", `${refText(entry).replace(/^unit/, "Unit")}: ${said} (it was found as ${plain(entry.detected)}). Ask whether it still runs; nothing was removed.`);
+  }
+  for (const entry of saved.unexplained) lines.push("", `${refText(entry).replace(/^unit/, "Unit")}: no file seems to describe it, and it is linked to none. Ask whether it is one of the units above; nothing was removed.`);
 }
 
 function main(argv) {
@@ -523,12 +861,14 @@ function main(argv) {
   const argument = onlyArgument(rest, USAGE);
   const root = path.resolve(argument);
   try {
-    if (!lstatSync(root).isDirectory()) fail(`${plain(argument)} is not a folder.`);
+    if (!lstatSync(root).isDirectory()) fail(`${plain(redacted(argument))} is not a folder.`);
   } catch {
-    fail(`Cannot read ${plain(argument)}.`);
+    // The path the person gave passes the privacy check, on a failure too (Codex, K14 round 2).
+    fail(`Cannot read ${plain(redacted(argument))}.`);
   }
   const out = redacted(detect(root));
-  if (json) console.log(JSON.stringify({ repository: root, ...out }, null, 2));
+  // The repository's own path passes the privacy check too (Codex, K14 round 1).
+  if (json) console.log(JSON.stringify({ repository: redacted(root), ...out }, null, 2));
   else printText(root, out);
   const found = out.lockfiles.length + out.dockerfiles.length + out.compose.length + out.platforms.length;
   process.exitCode = found > 0 ? 0 : 1;

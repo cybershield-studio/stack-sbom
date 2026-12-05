@@ -90,6 +90,15 @@ function answer(probe, unit, instance, facts, routes) {
       const order = compareVersions(local.syft ?? null, routes.syft_tested);
       return local.syft === undefined ? null : order === null ? false : order >= 0;
     }
+    // Route J (amendment 2026-12-04 §3.5): the AWS CLI's answers for this unit, from probe.mjs.
+    case "aws_cli_here":
+      return facts.aws?.[unit.name]?.aws_cli ?? null;
+    case "aws_signed_in":
+      return facts.aws?.[unit.name]?.signed_in ?? null;
+    case "ecs_target_read":
+      return facts.aws?.[unit.name]?.target_read ?? null;
+    case "ecs_image_digest":
+      return facts.aws?.[unit.name]?.image_digest ?? null;
     case "lockfile_exact": {
       // By the application itself: its lockfile at its saved live commit (Codex, K6 rounds 2 and 6). Not probed: could not tell.
       const byUnit = facts.lockfile_exact;
@@ -133,14 +142,19 @@ export function capabilityOf(unit, instance, facts, routes) {
   // A check that runs only when collecting is named with the part, never left out of "supported" (Codex, K2b round 3).
   const atCollection = (row.at_collection ?? []).map((check) => routes.checks_at_collection[check]);
   // Such a part is provisional: supported only once collection has run that check (Codex, K2b round 4).
-  let result = { ...base, row: row.id, route: row.route, evidence: row.evidence, collects: row.collects, result: "supported", code: null, decided_by: null, reason: null, ...(atCollection.length > 0 ? { at_collection: atCollection, provisional: true } : {}) };
+  // Route J knows which: a task runs it now (`running`), or ECS starts it next (`deployed`); the row says the usual case.
+  // Set before the walk, so a later probe's "no" keeps it too (Codex, K16 rounds 5 and 6).
+  const found = facts.aws?.[unit.name]?.image_digest === true ? facts.aws[unit.name].evidence : null;
+  let result = { ...base, row: row.id, route: row.route, evidence: found === "running" || found === "deployed" ? found : row.evidence, collects: row.collects, result: "supported", code: null, decided_by: null, reason: null, ...(atCollection.length > 0 ? { at_collection: atCollection, provisional: true } : {}) };
   for (const probe of row.probes) {
     const value = answer(probe, unit, instance, facts, routes);
     if (value === true) continue;
     const rule = routes.probes[probe];
     if (value === null) return { ...result, result: "not supported", code: "no_access", decided_by: probe, reason: `could not tell: ${rule.question.replace(/\?$/, "").toLowerCase()}` };
     const no = ruleFor(rule, unit, facts);
-    const outcome = { ...result, result: no.result, code: no.code, decided_by: probe, reason: no.reason, ...(no.fix ? { fix: no.fix } : {}) };
+    // An AWS probe says which of its causes it was, in the route's own words (aws-ecs.mjs), never a name or an id.
+    const aws = rule.detailed ? facts.aws?.[unit.name] : null;
+    const outcome = { ...result, result: no.result, code: aws?.code ?? no.code, decided_by: probe, reason: typeof aws?.why === "string" ? aws.why : no.reason, ...(no.fix ? { fix: no.fix } : {}) };
     if (no.result === "not supported") return outcome;
     result = outcome;
   }

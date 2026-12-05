@@ -1,5 +1,5 @@
 {
-  "about": "The support matrix (skill design §5.15). One row for each kind of part someone runs: the route that collects it, and the probes the route needs, each with what its answers mean. scripts/capability.mjs reads this file; the rules are not written anywhere else. A row is added only for a kind someone runs, never for a guess. Each probe's \"no\" carries a code for cybershield:not_collected (guide §4.4): no_access when the person can fix it with access or a setting they control, no_route when the skill has no way to read this kind yet. Each row names the cybershield:evidence of what it collects. A row's at_collection names a check that runs only when collecting; the plan names it, so supported never hides it.",
+  "about": "The support matrix (skill design §5.15). One row for each kind of part someone runs: the route that collects it, and the probes the route needs, each with what its answers mean. scripts/capability.mjs reads this file; the rules are not written anywhere else. A row is added only for a kind someone runs, never for a guess. Each probe's \"no\" carries a code for cybershield:not_collected (guide §4.4): no_access when the person can fix it with access or a setting they control, no_route when the skill has no way to read this kind yet. Each row names the cybershield:evidence of what it collects. A row's at_collection names a check that runs only when collecting; the plan names it, so supported never hides it. A probe marked detailed takes its reason from the probe's own answer, in the route's words. A row's needs says, in the person's words, the access the route needs: scripts/detect.mjs shows it beside each deployment candidate.",
   "syft_tested": "1.55.0",
   "rows": [
     {
@@ -9,6 +9,7 @@
       "route": "D",
       "evidence": "running",
       "collects": "the host's own packages, over ssh",
+      "needs": "ssh from this machine to the host, by an alias in your ssh configuration",
       "probes": [
         "ssh_alias_configured",
         "ssh_batch",
@@ -22,6 +23,7 @@
       "route": "D",
       "evidence": "running",
       "collects": "the host's own packages, over ssh to a host named as [user@]host",
+      "needs": "ssh from this machine to the host, by its name, with the key in your ssh agent",
       "probes": [
         "ssh_batch",
         "os_package_manager"
@@ -34,6 +36,7 @@
       "route": "D",
       "evidence": "running",
       "collects": "this machine's own packages",
+      "needs": "the skill run on the host itself, when it is a Linux machine",
       "probes": [
         "linux_here",
         "os_package_manager"
@@ -46,6 +49,7 @@
       "route": "B",
       "evidence": "running",
       "collects": "the running image, read by its digest from the registry, by Syft on this machine",
+      "needs": "Docker on that host, usable without sudo, and Syft on this machine",
       "probes": [
         "host_reachable",
         "docker_present",
@@ -59,12 +63,47 @@
       ]
     },
     {
+      "id": "container-on-aws-ecs",
+      "kind": "container",
+      "where": "aws_ecs",
+      "route": "J",
+      "evidence": "running",
+      "collects": "the image ECS runs, or will start next, read by its digest from its registry by Syft on this machine; for an image in ECR, with a registry token the AWS CLI gives for that one read",
+      "needs": "the AWS CLI on this machine, signed in to a profile that can read the ECS service or schedule, the stack when you name one, and the image in ECR; and Syft on this machine",
+      "probes": [
+        "aws_cli_here",
+        "aws_signed_in",
+        "ecs_target_read",
+        "ecs_image_digest",
+        "syft_here"
+      ],
+      "at_collection": [
+        "registry_read"
+      ]
+    },
+    {
       "id": "application-on-platform",
       "kind": "application",
       "where": "platform",
       "route": "A",
       "evidence": "declared",
       "collects": "the production packages of the application's lockfile, in its folder or above, at the commit the platform serves now (design §5.4, question 6)",
+      "needs": "the application's lockfile, and the commit the platform serves now",
+      "probes": [
+        "lockfile_exact"
+      ],
+      "at_collection": [
+        "lockfile_read"
+      ]
+    },
+    {
+      "id": "application-on-host",
+      "kind": "application",
+      "where": "host",
+      "route": "A",
+      "evidence": "declared",
+      "collects": "the production packages of the application's lockfile, in its folder or above, at the commit checked out on the host (amendment 2026-12-04 §11.4); the host's own packages are its host unit's",
+      "needs": "the application's lockfile, and the commit checked out on the host",
       "probes": [
         "lockfile_exact"
       ],
@@ -157,6 +196,42 @@
         "result": "supported in part",
         "code": "no_route",
         "reason": "the image was built on the host and has no registry digest: it can only be read by streaming it over ssh (route E), after its own question"
+      }
+    },
+    "aws_cli_here": {
+      "question": "Is the AWS CLI on this machine?",
+      "no": {
+        "result": "not supported",
+        "code": "no_access",
+        "reason": "the AWS CLI is not on this machine",
+        "fix": "install the AWS CLI version 2"
+      }
+    },
+    "aws_signed_in": {
+      "question": "Is the AWS profile signed in?",
+      "no": {
+        "result": "not supported",
+        "code": "no_access",
+        "reason": "the AWS profile is not signed in, or its credentials do not work",
+        "fix": "sign in to the profile (for example aws sso login --profile <name>), or save another profile"
+      }
+    },
+    "ecs_target_read": {
+      "question": "Can the profile read the ECS target and its task definition?",
+      "detailed": true,
+      "no": {
+        "result": "not supported",
+        "code": "no_access",
+        "reason": "the profile could not read the stack, the service or schedule, or the task definition"
+      }
+    },
+    "ecs_image_digest": {
+      "question": "Does the target name an image by a digest that runs, or that ECS will start next?",
+      "detailed": true,
+      "no": {
+        "result": "not supported",
+        "code": "no_route",
+        "reason": "which image digest the target runs cannot be told"
       }
     },
     "syft_here": {

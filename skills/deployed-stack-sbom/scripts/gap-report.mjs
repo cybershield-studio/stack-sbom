@@ -61,6 +61,9 @@ function reportLines(record) {
     lines.push(`  matrix row: ${part.row ?? "none"}${part.route ? `, route ${part.route}` : ""}`);
     lines.push(`  decided by: ${part.decided_by ?? "no probe (the part has no row, or its place is not answered)"}`);
     if (part.code) lines.push(`  code: ${part.code}`);
+    // A container on ECS (route J): yes or no for each AWS probe, never a profile, a name or an id.
+    const aws = facts.aws?.[part.unit];
+    if (aws) lines.push(`  aws: CLI here ${aws.aws_cli ?? "not read"}, signed in ${aws.signed_in ?? "not read"}, target read ${aws.target_read ?? "not read"}, image digest ${aws.image_digest ?? "not read"}`);
     const host = part.kind === "host" ? facts.hosts?.[part.unit] : null;
     if (host) {
       lines.push(`  host: ${hostLabel(part.unit)}, ${release(host.os)}, package database ${host.package_manager ?? "none found"}`);

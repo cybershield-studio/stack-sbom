@@ -118,6 +118,9 @@ function report(file, bytes) {
       exposure: unit.exposure,
       packages: unit.packages,
       notChecked: unit.skipped ?? 0,
+      // As the asset page shows it (AppSec Watch design §27).
+      notCollected: unit.not_collected ?? null,
+      evidence: unit.evidence ?? null,
     })),
     coverage: [...coverageRows(summary.ecosystems), ...notCheckedRows(summary)].map(({ label, compared, source, count }) => ({ label, compared, source, count })),
   };
@@ -137,8 +140,11 @@ function printText(out) {
   if (out.accepted) {
     lines.push("", `Components: ${out.components}   Packages: ${out.packages}   Not checked: ${out.notChecked}`, "", `Units (${out.units.length}):`);
     for (const unit of out.units) {
-      const facts = [unit.kind, unit.os ?? "no operating system named", unit.exposure ? `exposure ${unit.exposure}` : "no exposure named", `${unit.packages} packages`];
+      const facts = [unit.kind, unit.os ?? "no operating system named", unit.exposure ? `exposure ${unit.exposure}` : "no exposure named", unit.notCollected && unit.packages === 0 ? "not collected" : `${unit.packages} packages`];
       if (unit.notChecked > 0) facts.push(`${unit.notChecked} not checked`);
+      if (unit.notCollected) facts.push(`not collected (${unit.notCollected.code})${unit.notCollected.reason ? `: ${unit.notCollected.reason}` : ""}`);
+      else if (unit.evidence === "declared" || unit.evidence === "built") facts.push(`read from ${unit.evidence === "declared" ? "the repository" : "the build"}, not from what runs`);
+      else if (unit.evidence === "deployed") facts.push("read from what the platform starts next: no task ran it when read");
       lines.push(`  - ${plain(unit.name)}: ${facts.map(plain).join(", ")}`);
     }
     lines.push("", "What will be compared:");

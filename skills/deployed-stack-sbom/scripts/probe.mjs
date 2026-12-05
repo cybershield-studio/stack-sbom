@@ -13,6 +13,9 @@
  * skill with another list has another hash, and is asked about again. A host
  * whose saved answers hold the same hash in `approved_commands` needs no flag.
  *
+ * A container on ECS (route J): the fixed AWS CLI calls of `aws-ecs.mjs`,
+ * with the person's profile; what is kept is yes or no for each probe.
+ *
  * On a host: `ssh -o BatchMode=yes -o ConnectTimeout=10 <alias> sh -s`, with one fixed script on
  * standard input (design §5.8 item 1). No sudo, nothing written there. What
  * comes back is counts, categories and the container names the parts are
@@ -31,9 +34,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { plan } from "./capability.mjs";
 import { partsKey, writeInside } from "./files.mjs";
-import { HOST_SCRIPT, commandList, parseHostOutput } from "./host-script.mjs";
+import { probeEcs } from "./aws-ecs.mjs";
+import { HOST_SCRIPT, parseHostOutput } from "./host-script.mjs";
 import { lockfileCandidates } from "./lockfile.mjs";
-import { approvedList, fail, hostLabel, hostsOf, loadInstance, onlyArgument, plain, recordName, redacted, run, runOnHost, syftVersion } from "./session.mjs";
+import { approvedList, ecsUnitsOf, fail, hostsOf, instanceList, loadInstance, onlyArgument, plain, recordName, redacted, run, runOnHost, syftVersion } from "./session.mjs";
 
 const USAGE = "Usage: node scripts/probe.mjs <repository> --instance <name> (--dry-run | --approved <hash>) [--json]";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -106,7 +110,7 @@ function main(argv) {
   const root = path.resolve(onlyArgument(rest, USAGE));
   const instance = loadInstance(root, name);
   if (dryRun) {
-    const list = commandList(hostsOf(instance).map(hostLabel));
+    const list = instanceList(instance);
     console.log(json ? JSON.stringify({ commands: list.text, hash: list.hash }, null, 2) : `${list.text}\n\nHash: ${list.hash}\nShow this list to the person. If they approve it, run again with --approved ${list.hash}.`);
     return;
   }
@@ -115,6 +119,8 @@ function main(argv) {
 
   const facts = { version: 1, local: { platform: process.platform, syft: syftVersion() }, hosts: {}, lockfile_exact: lockfileExact(root, instance.units.filter((unit) => unit.kind === "application")) };
   for (const unit of hosts) facts.hosts[unit.name] = probeHost(unit);
+  const ecs = ecsUnitsOf(instance);
+  if (ecs.length > 0) facts.aws = Object.fromEntries(ecs.map((unit) => [unit.name, probeEcs(unit.where.aws_ecs, run)]));
   const result = plan(instance, facts, ROUTES);
 
   // The parts the record was made for: the gap report refuses a record of parts that changed since (Codex, K2b round 2).

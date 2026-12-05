@@ -4,7 +4,9 @@
  * C, guide §6.3): on each host, the fixed collection script names each
  * running container's image, digest, platform, start command and labels;
  * then Syft, on this machine, reads each image from its registry by that
- * digest, for that platform.
+ * digest, for that platform. A container on ECS (route J, amendment
+ * 2026-12-04 §3): the AWS CLI names the digest a task runs, or the one ECS
+ * will start next, and Syft reads it with a registry token for that read.
  *
  *   node scripts/collect.mjs <repository> --instance <name> --approved <hash> [--json]
  *
@@ -30,6 +32,7 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { awsRunner, ecrAuth, resolveEcs } from "./aws-ecs.mjs";
 import { compareVersions, containersOf } from "./capability.mjs";
 import { folderInside, partsKey, writeInside } from "./files.mjs";
 import { HOST_PACKAGES_SCRIPT, packagesComplete, parseHostPackages } from "./host-packages.mjs";
@@ -165,13 +168,32 @@ function collectPart(root, folder, unit, host, scans) {
   };
 }
 
+/** The image's config from Syft's own JSON: its labels and its start command, for an image read with no host to ask (route J). */
+function imageConfig(syftJson) {
+  const metadata = syftJson?.source?.metadata;
+  let config = metadata?.config;
+  if (typeof config === "string") {
+    try {
+      config = JSON.parse(Buffer.from(config, "base64").toString("utf8"));
+    } catch {
+      config = null;
+    }
+  }
+  const words = (value) => (Array.isArray(value) && value.every((word) => typeof word === "string") ? value : value == null ? [] : null);
+  const labels = config?.config?.Labels && typeof config.config.Labels === "object" ? config.config.Labels : {};
+  const label = (name) => (typeof labels[name] === "string" && labels[name].trim() !== "" ? labels[name] : null);
+  return { entrypoint: words(config?.config?.Entrypoint), cmd: words(config?.config?.Cmd), source: label("org.opencontainers.image.source"), revision: label("org.opencontainers.image.revision") };
+}
+
 /**
  * Syft's read of one image into `file`, and into `raw` its own JSON, of which
- * only the history and layer IDs are kept (guide §6.3 step 7): Syft's whole
- * JSON, with every file's record, is removed. `packages` null: not read.
+ * only the history and layer IDs are kept (guide §6.3 step 7), with the
+ * image's config when `withConfig`: Syft's whole JSON, with every file's
+ * record, is removed. `env` gives Syft a registry token for this read only.
+ * `packages` null: not read.
  */
-function scanImage(digest, platform, file, raw) {
-  const scan = run("syft", ["scan", `registry:${digest}`, "--platform", platform, "-q", "-o", `cyclonedx-json=${file}`, ...(raw ? ["-o", `syft-json=${raw}`] : [])], { timeout: SYFT_TIMEOUT, env: { SYFT_CHECK_FOR_APP_UPDATE: "false" } });
+function scanImage(digest, platform, file, raw, { env = null, withLayers = true, withConfig = false } = {}) {
+  const scan = run("syft", ["scan", `registry:${digest}`, "--platform", platform, "-q", "-o", `cyclonedx-json=${file}`, ...(raw ? ["-o", `syft-json=${raw}`] : [])], { timeout: SYFT_TIMEOUT, env: { SYFT_CHECK_FOR_APP_UPDATE: "false", ...(env ?? {}) } });
   let packages = null;
   let libc = null;
   try {
@@ -187,18 +209,89 @@ function scanImage(digest, platform, file, raw) {
   if (scan.status !== 0 || packages === null) {
     rmSync(file, { force: true });
     if (raw) rmSync(raw, { force: true });
-    return { file, packages: null, libc: null, layers: null };
+    return { file, packages: null, libc: null, layers: null, config: null };
   }
   let layers = null;
+  let config = null;
   if (raw) {
     try {
-      layers = imageLayers(JSON.parse(readFileSync(raw, "utf8")));
+      const document = JSON.parse(readFileSync(raw, "utf8"));
+      layers = withLayers ? imageLayers(document) : null;
+      config = withConfig ? imageConfig(document) : null;
     } catch {
       layers = null;
+      config = null;
     }
     rmSync(raw, { force: true });
   }
-  return { file, packages, libc, layers };
+  return { file, packages, libc, layers, config };
+}
+
+/**
+ * The start command ECS runs (route J): the task definition's entry point and
+ * command where it sets them, else the image's own.
+ */
+const ecsStart = (container, config) => ({
+  entrypoint: container.entryPoint.length > 0 ? container.entryPoint : config?.entrypoint ?? null,
+  cmd: container.command.length > 0 ? container.command : config?.cmd ?? null,
+});
+
+/**
+ * A container on ECS (route J): the digest from the AWS CLI, asked again now
+ * (the probe can be an hour old), then Syft's read of it, with the
+ * registry's token for an image in ECR. The same facts as a container on a
+ * Docker host, from the image's own config, and `evidence`: `running` when a
+ * task runs it now, `deployed` when ECS will start it next (decision 24).
+ */
+function collectEcs(root, folder, unit, scans) {
+  const ecs = unit.where.aws_ecs;
+  const target = resolveEcs(ecs, awsRunner(ecs, run));
+  if (!target.ok) return notCollected(target.code, target.why);
+  const file = path.join(folder, `${fileName(unit.bom_ref)}.cdx.json`);
+  const raw = path.join(folder, `${fileName(unit.bom_ref)}.syft.json`);
+  const layersFile = `${fileName(unit.bom_ref)}.layers.json`;
+  for (const old of [file, raw, path.join(folder, layersFile)]) rmSync(old, { force: true });
+  const own = unit.image_source === "own";
+  const key = JSON.stringify([target.digest, target.platform, own, "ecs"]);
+  let read = scans.get(key);
+  let authWhy = null;
+  if (read) {
+    if (read.packages !== null) copyFileSync(read.file, file);
+  } else {
+    const auth = ecrAuth(ecs, target.digest, run);
+    authWhy = auth.why ?? null;
+    read = scanImage(target.digest, target.platform, file, raw, { env: auth.env, withLayers: own, withConfig: true });
+    scans.set(key, read);
+  }
+  if (read.packages === null) return notCollected("no_access", authWhy ?? "this machine could not read the image from its registry: check that the profile may pull from ECR (ecr:GetAuthorizationToken, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer), then collect again");
+  let layers = null;
+  if (own) {
+    try {
+      if (!read.layers) throw new Error("no layers");
+      writeFileSync(path.join(folder, layersFile), `${JSON.stringify(read.layers)}\n`, { flag: "wx" });
+      layers = { file: layersFile, ...baseOnBuild(root, unit, { revision: read.config?.revision ?? null, platform: target.platform }) };
+    } catch {
+      layers = { why: "Syft's output has no image history or layers" };
+    }
+  }
+  // A schedule with an input may start another command: none is said then.
+  const start = target.commandKnown ? ecsStart(target.container, read.config) : { entrypoint: null, cmd: null };
+  return {
+    status: "collected",
+    file: path.basename(file),
+    packages: read.packages,
+    digest: target.digest,
+    platform: target.platform,
+    libc: read.libc,
+    ...(layers ? { layers } : {}),
+    configured: target.container.image,
+    entrypoint: start.entrypoint,
+    cmd: start.cmd,
+    source: read.config?.source ?? null,
+    revision: read.config?.revision ?? null,
+    evidence: target.evidence,
+    ...(target.commandKnown ? {} : { start_unknown: true }),
+  };
 }
 
 /**
@@ -242,7 +335,7 @@ function readLockfile(root, instance, unit, commit, candidates, target = null) {
   return { error: "no pnpm-lock.yaml or package-lock.json at that commit, in its folder or above" };
 }
 
-/** An application on a platform (route A): the lockfile for its folder, at the commit it serves now (question 6). */
+/** An application on a platform or a host (route A): the lockfile for its folder, at the commit it serves now, or the one checked out on its host (question 6). */
 function collectApplication(root, instance, unit) {
   if (typeof unit.commit !== "string") return notCollected("no_access", "its live commit is not saved: ask question 6 of references/questions.md");
   if (typeof unit.folder !== "string") return notCollected("no_access", "its folder is not saved: ask which folder it is built from");
@@ -339,7 +432,7 @@ function main(argv) {
     else if (!part || part.result === "not supported") units[unit.name] = notCollected(part?.code ?? "no_route", part?.reason ?? "the plan has no result for it");
     else if (syftProblem) units[unit.name] = notCollected("no_access", `${syftProblem}: install Syft ${ROUTES.syft_tested} or newer, then collect again`);
     else {
-      units[unit.name] = collectPart(root, folder, unit, hostFacts[unit.where?.host], scans);
+      units[unit.name] = unit.where?.aws_ecs ? collectEcs(root, folder, unit, scans) : collectPart(root, folder, unit, hostFacts[unit.where?.host], scans);
       // The app an image bundles (guide §6.7): its lockfile at the commit the image names, added in build.mjs.
       const collected = units[unit.name];
       if (collected.status === "collected" && typeof unit.lockfile === "string") {

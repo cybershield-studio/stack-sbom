@@ -23,6 +23,8 @@ export const START_COMMAND = "cybershield:start_command";
 const PATTERNS = [
   // An Amazon ECR host names the AWS account number (`PRIVATE_REGISTRY` in the builder).
   { kind: "private registry host", pattern: /\b\d{12}\.dkr\.ecr\./ },
+  // An AWS ARN names the account number too (amendment 2026-12-04 §3.6): a task definition's, a cluster's, a role's. No class holds the colon, so nothing backtracks.
+  { kind: "cloud account number", pattern: /\barn:aws[a-z-]{0,20}:[a-z0-9-]{0,40}:[a-z0-9-]{0,30}:\d{12}:/ },
   // RFC 1918 networks and link-local (169.254/16 is also the cloud metadata address); checked by `privateIPv4` below.
   { kind: "private address", test: (value) => privateIPv4(value) },
   // IPv6 unique local (fc00::/7) and link-local (fe80::/10): the first group, written in full, and at least one more.

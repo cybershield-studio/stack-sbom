@@ -11,14 +11,16 @@ the nearest one.
 
 ## About the app instance
 
-Ask these first. They give the context for the rest.
+Ask these once the person has grouped the detected units into app
+instances (`SKILL.md`, "Define the app instances with the person"): ask
+them for each app instance, before the questions about its parts.
 
 | # | Ask | Values | In the draft |
 |---|---|---|---|
 | 1 | Is this production, staging, or something else? **The person may skip it.** | `production`, `staging`, `development`, `other` | `instance.environment`; skipped: `null`, with `instance.environment_asked: true` |
 | 2 | Which kinds of data does it hold or handle, and where: here, or in a managed service? **The person may skip it.** | kind: `card_payments`, `personal_data`, `credentials`, `none`; where (for every kind but `none`): `here`, `managed_service` | `instance.data_kinds`, a list of `{ "kind", "where" }`; skipped: `null`, with `instance.data_kinds_asked: true` |
 | 3 | If they named any data: may the file say so, or only the saved answers? A file that says "holds personal data" also tells its reader where the value is. | yes or no | `instance.data_kinds_in_file` |
-| 4 | Which app instance is this? Its address, or a name. Two deployments of one repository are two instances. | text | `instance.name`, and `instance.address` when they give one |
+| 4 | Which app instance is this? Its address, or a name. Two deployments of one repository are two app instances. | text | `instance.name`, and `instance.address` when they give one |
 
 A skipped question is not asked again on a later run unless the person asks.
 A skip changes nothing else in the run.
@@ -33,9 +35,14 @@ packages were read.) Then ask:
 | # | Ask | Values | In the draft |
 |---|---|---|---|
 | 5 | Is this right: these parts, each of this kind? Remove what does not run; add what is missing. | `host`, `container`, `application` | `instance.units`, each with a `name` and a `kind` |
-| 6 | Where does each part run? A host: this machine, or which ssh alias or `user@host`? A container: on which host? An application: on which platform? | host: `{ "here": true }`, `{ "ssh_alias": "<alias>" }` or `{ "ssh_host": "<user@host>" }`; container: `{ "host": "<host unit name>" }`; application: `{ "platform": "<name>" }` | `where` of each unit |
+| 6 | Where does each part run? A host: this machine, or which ssh alias or `user@host`? A container: on which host, or on Amazon ECS? An application: on which platform, or on which host, when its source is cloned there and run? | host: `{ "here": true }`, `{ "ssh_alias": "<alias>" }` or `{ "ssh_host": "<user@host>" }`; container: `{ "host": "<host unit name>" }`, or on ECS `{ "aws_ecs": { "profile", "region", and one target } }`; application: `{ "platform": "<name>" }`, or `{ "host": "<host unit name>" }` | `where` of each unit |
 | 7 | Can a person on the internet send requests to it? Not asked of a host: its file says `host` (guide §6.4). | `internet`, `host` (the host itself), `internal` (only other parts reach it) | `exposure` of each unit |
 | 8 | For each container: do you build this image, or pull someone else's? | `own`, `published` | `image_source` of each container |
+
+For a unit that came from a unit `detect` found, save that detected unit's
+key as its `detected` (`detect` prints it as `Key:`). A host the person
+adds has none. `detect` then says on every run which detected unit is in
+which app instance, with no guess.
 
 For an application, also save the folder `detect` names for it as its
 `folder` (`.` for the repository's root). The lockfile is looked for in
@@ -47,6 +54,14 @@ For an application, also ask which commit the platform serves now (design
 §5.4, question 6): the platform's dashboard names it for the live
 deployment. Save it as `commit` (7 to 40 hex digits). The lockfile is read
 at that commit, not at the top of a branch (guide §6.1).
+
+For source cloned on a host and run there (amendment 2026-12-04 §11.4), the
+application is a unit on that host: `{ "host": "<host unit name>" }`, beside
+the host unit, which gives the operating system packages. Ask which commit
+is checked out there; the person can read it with `git rev-parse HEAD` in
+the folder on the host. The skill does not run that command. Tell the
+person what the lockfile cannot show: packages installed without it, and a
+runtime installed outside the package manager, such as Node.js from nvm.
 
 For a container that runs a JavaScript app the person builds, ask whether the
 build compiles the npm packages into the app's own files (Next.js
@@ -71,6 +86,16 @@ ssh must find the key by itself, in their ssh agent (`ssh-add <key file>`)
 or their own ssh defaults, since the skill never takes a key path; and the name is kept in `stack.json`, so tell them
 before saving that it is there if they commit that file. It never goes into
 the SBOM file.
+
+For a container on ECS (route J), ask for the AWS CLI profile on this
+machine and the region, and for one target: the CloudFormation `stack` that
+deploys it, or its `cluster` and `service`, or the EventBridge Scheduler
+`schedule` (in the default group) that starts it. When its task definition
+has several containers, also ask which one, as `container`. For example:
+`{ "aws_ecs": { "profile": "readonly", "region": "us-east-1", "stack": "nightly-job" } }`.
+The skill never reads `~/.aws` and never signs in: the person signs in to
+the profile, for example with `aws sso login --profile <name>`. A container
+on ECS has no host unit: the platform owns the host on Fargate.
 
 For question 7, `detect` shows the published ports and the address each is
 bound to. That is evidence, not the answer: a firewall, a security group or a
@@ -102,7 +127,7 @@ A list with another hash is a new list: ask again.
 
 | # | Ask | Values | In the draft |
 |---|---|---|---|
-| 9 | A new asset in AppSec Watch, or an update of an existing one? Asked on the first run only. The person may say they do not know yet. For a new asset, propose the label `<repository name>-<environment>`, all lower case, for example `cybershieldstudio-staging` (owner, 2026-11-29); when the environment is `other` or skipped, propose `<repository name>-<instance name>`, lower case. A label is one line of at most 60 characters, as AppSec Watch keeps it. | new, with a label; or an update, with the asset id and the AppSec Watch address it is at (`APPSEC_WATCH_URL`; production when unset) | `instance.asset`: `{ "new": true, "label": "<label>" }` or `{ "id": "<asset id>", "watch_url": "<address>" }`, the address as `https://host`, no trailing slash |
+| 9 | A new asset in AppSec Watch, or an update of an existing one? Asked on the first run only. The person may say they do not know yet. For a new asset, propose the label `<repository name>-<environment>`, all lower case, for example `cybershieldstudio-staging` (owner, 2026-11-29); when the environment is `other` or skipped, propose `<repository name>-<app instance name>`, lower case. A label is one line of at most 60 characters, as AppSec Watch keeps it. | new, with a label; or an update, with the asset id and the AppSec Watch address it is at (`APPSEC_WATCH_URL`; production when unset) | `instance.asset`: `{ "new": true, "label": "<label>" }` or `{ "id": "<asset id>", "watch_url": "<address>" }`, the address as `https://host`, no trailing slash |
 | 10 | Stop and ask before each upload? Default yes. Ask only when the person wants uploads without a question, such as from a deploy script. | yes or no | `instance.stop_before_upload` |
 
 ## Saving
@@ -117,10 +142,10 @@ The draft is `{ "instance": { … } }`, with the fields of the tables above.
 Write it in `<repository>/.deployed-stack-sbom/`. `save` refuses a value that
 is not in the lists, an address given as an ssh alias, a `ssh_host` with no dot, and any value that
 looks like a secret or a private address. It lists the problems; fix the
-draft and save again. A saved instance keeps its `bom-ref` and its units'
-`bom-ref`s on every later save. Leave `bom_ref` out of the draft: `save`
-refuses a draft that holds one. An instance is matched by its `name`, so
-keep the name the same on every run.
+draft and save again. A saved app instance keeps its `bom-ref` and its
+units' `bom-ref`s on every later save. Leave `bom_ref` out of the draft:
+`save` refuses a draft that holds one. An app instance is matched by its
+`name`, so keep the name the same on every run.
 
 On a later run, the draft needs only the new answers. A field it leaves out
 keeps its saved answer; a field set to `null` clears it. List every unit

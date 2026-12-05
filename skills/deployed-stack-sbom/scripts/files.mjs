@@ -177,7 +177,8 @@ function isLink(file) {
 export function partsKey(instance) {
   const units = Array.isArray(instance?.units) ? instance.units : [];
   const fields = (unit) => (unit && typeof unit === "object"
-    ? Object.keys(unit).filter((key) => key !== "bom_ref" && key !== "approved_commands").sort().map((key) => [key, unit[key] ?? null])
+    // A link to a detected unit changes nothing a probe read (amendment 2026-12-04 §10.3).
+    ? Object.keys(unit).filter((key) => key !== "bom_ref" && key !== "approved_commands" && key !== "detected").sort().map((key) => [key, unit[key] ?? null])
     : unit);
   return JSON.stringify(units.map(fields));
 }
@@ -186,10 +187,12 @@ export function partsKey(instance) {
  * A hash of the answers a built file depends on: a file is bound to the
  * answers it was built from (Codex, K5 round 5). The asset, the stop before
  * upload and the approval do not change the file, and the upload itself
- * saves the asset's id, so they are left out (Codex, K5 round 7).
+ * saves the asset's id, so they are left out (Codex, K5 round 7). So is a
+ * unit's link to a detected unit: it changes no answer the file holds
+ * (Codex, K14 round 5).
  */
 export function answersKey(instance) {
   const { asset: _asset, stop_before_upload: _stop, ...rest } = instance ?? {};
-  const units = Array.isArray(rest.units) ? rest.units.map((unit) => (unit && typeof unit === "object" ? (({ approved_commands: _approved, ...other }) => other)(unit) : unit)) : rest.units;
+  const units = Array.isArray(rest.units) ? rest.units.map((unit) => (unit && typeof unit === "object" ? (({ approved_commands: _approved, detected: _detected, ...other }) => other)(unit) : unit)) : rest.units;
   return createHash("sha256").update(JSON.stringify({ ...rest, units })).digest("hex");
 }

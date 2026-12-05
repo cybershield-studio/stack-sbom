@@ -12,10 +12,11 @@ stack they run, and checks an SBOM file before they upload it to AppSec Watch.
 The scripts are in this skill's `scripts/` folder. Run them from this skill's
 folder, with Node.js 24 or later. Give each script the paths it needs:
 
-- `scripts/detect.mjs <repository>` reads the repository and proposes the
-  parts of the stack.
+- `scripts/detect.mjs <repository>` reads the repository and lists the
+  deployable units its files show, with the evidence and the route of each.
 - `scripts/answers.mjs` shows and saves the person's answers in
-  `<repository>/.deployed-stack-sbom/stack.json`.
+  `<repository>/.deployed-stack-sbom/stack.json`: the app instances, their
+  units, and which detected unit each unit came from.
 - `scripts/probe.mjs <repository>` checks each part with fixed, read-only
   commands, here and over ssh, and says what can be collected.
 - `scripts/gap-report.mjs <repository>` writes what could not be collected,
@@ -34,6 +35,7 @@ Follow these rules for the whole run.
 1. Read only. Do not change, move or delete the person's files. Write only
    inside `<repository>/.deployed-stack-sbom/`. Install nothing. The only
    download is Syft's read of each image, inside `scripts/collect.mjs`.
+   Never run an AWS command yourself: the scripts run the approved calls.
 2. Do not open an SBOM file, a `.env` file or a secret store yourself unless
    the person asks you to. Read the scripts' summaries.
 3. Never show, repeat or guess a value the scripts hide or a privacy check
@@ -45,6 +47,8 @@ Follow these rules for the whole run.
 7. Never guess the app instance. One repository can hold several, such as
    staging, production and a client's copy, each with its own asset. See
    "Which app instance" below.
+8. Say "app instance", never "instance" alone: the person can read it as a
+   machine instance, such as an EC2 instance.
 
 ## Which app instance
 
@@ -52,17 +56,42 @@ Every run except "Check a file" works on one saved app instance, or on all
 of them. Before the first script that takes `--instance`:
 
 1. Run `node scripts/answers.mjs show <repository>`. It lists each saved
-   instance with its environment and asset.
-2. One saved instance: use it.
+   app instance with its environment and asset.
+2. One saved app instance: use it.
 3. More than one: match the person's words (a name, an environment, an
-   asset label) to the list. When exactly one instance matches, use it, and
-   name it in your next message. When none or several match, show the list
-   and ask: which one, or all of them?
-4. "All" means each instance in turn, never several at once: for a repeat,
-   `scripts/repeat.mjs <repository> --all`; otherwise one instance's steps,
-   then the next one's.
-5. A new deploy of the same code is a new instance: ask the questions for
-   it, and save it under its own name.
+   asset label) to the list. When exactly one app instance matches, use it,
+   and name it in your next message. When none or several match, show the
+   list and ask: which one, or all of them?
+4. "All" means each app instance in turn, never several at once: for a
+   repeat, `scripts/repeat.mjs <repository> --all`; otherwise one app
+   instance's steps, then the next one's.
+5. A new deploy of the same code is a new app instance: ask the questions
+   for it, and save it under its own name.
+
+## Define the app instances with the person
+
+An app instance is the person's logical view of one deployed stack. It can
+join units of different kinds, such as a container image and a Vercel
+application. It can hold what no file shows: an EC2 instance, a VM and its
+operating system. `detect` finds deployable units in the files; it never
+proposes an app instance. You help the person define each one, in a short
+conversation:
+
+1. Group first. Propose which detected units make each app instance, from
+   the units' files and names: "these two units, with a host you name,
+   could be production". You may read the deploy scripts and deployment
+   files to improve a proposal. Say what you read. A proposal is never an
+   answer.
+2. The person confirms, splits or merges. Ask once for each proposed app
+   instance, not once for each unit.
+3. Ask for what no file shows: the host of each group of containers (an EC2
+   instance, a VM, this machine), whether an application runs on a
+   platform or from source cloned on a host, and the annotations in
+   `references/questions.md` (environment, exposure, data kinds). Never ask
+   what is saved.
+4. Before the save, say for each unit whether a route can collect it.
+5. Save each unit with `detected`, the key of the detected unit it came
+   from. A host the person adds has none.
 
 ## Make an SBOM of a deployed stack
 
@@ -72,22 +101,47 @@ Use this when the person asks for an SBOM of their deployed stack.
 2. Run `node scripts/answers.mjs show <repository>`. Exit 0: answers are
    saved; skip the questions they hold. Exit 1: no answers, or problems to
    fix with the person in step 6.
-3. Ask the questions about the app instance in `references/questions.md`
-   that are not saved, one at a time. Offer to skip the two optional ones.
-4. Run `node scripts/detect.mjs <repository>` on every run. Show its
-   proposals. With more than one stack, ask which is this app instance.
-   With saved answers, show only what differs, and ask whether it runs.
+3. Run `node scripts/detect.mjs <repository>` on every run, before any
+   question: the groups come first. With no saved
+   answers, define the app instances with the person, as the section above
+   says. With saved answers, show only what changed:
+   - "In unit … of app instance …" or "Built for unit …": say nothing new.
+   - "May be unit … of app instance …": ask whether it is that unit. On a
+     yes, run `node scripts/answers.mjs link <repository> --instance <app
+     instance> --unit <unit> --detected <key>`. Never offer it as new.
+   - "In no app instance yet": ask once: add it to an app instance, make a
+     new app instance, not now, or not mine. For "not mine", run
+     `node scripts/answers.mjs not-mine <repository> --detected <key>`.
+     Save nothing for "not now".
+   - An image built here: ask where it runs. On a Docker host the person
+     reaches, it is a container unit on that host (route B). On Amazon ECS,
+     it is a container unit on ECS (route J): ask for the AWS CLI profile
+     and region, and for its target, as `references/questions.md` question
+     6 says. On another cloud container service, such as Cloud Run, the
+     skill cannot collect it yet, and it cannot be saved as a unit yet: say
+     so, and ask only "not now, or not mine". `scripts/gap-report.mjs`
+     reports on a saved app instance only.
+   - "Its file is gone", or "no file seems to describe it": say it once, and
+     ask whether the unit still runs. Remove nothing.
+   - "Not theirs": do not offer it.
+4. For each app instance, ask the questions about it in
+   `references/questions.md` that are not saved, one at a time. Offer to
+   skip the two optional ones.
 5. Ask the questions about each part that are not saved. Show the basis
    `detect` gives for each one first.
 6. Write the answers as a draft in `<repository>/.deployed-stack-sbom/` and
    run `node scripts/answers.mjs save <repository> --from <draft>`. Exit 1:
    fix what it lists with the person, and save again.
 7. Run `node scripts/probe.mjs <repository> --instance <name> --dry-run`.
-   Show the whole command list and the alias or host name of each host, and ask the
-   person to approve it. A hash every host saved as `approved_commands` is
-   already approved. Never run ssh, docker or syft yourself.
+   Show the whole command list, the alias or host name of each host, and
+   each AWS profile and region, and ask the person to approve it. A hash
+   every host and every container on ECS saved as `approved_commands` is
+   already approved. Never run ssh, docker, aws or syft yourself.
 8. On approval, run it with `--approved <hash>` in place of `--dry-run`,
-   and save the hash as each host's `approved_commands`.
+   and save the hash as the `approved_commands` of each host and of each
+   container on ECS. For a container on ECS, tell the person: the skill
+   runs only the listed calls, but it cannot narrow what the profile may
+   do. A read-only profile is the safe choice.
 9. Show the plan: each part's result, why, and any fix for the person to
    choose; running containers no part names (ask whether they belong).
    For a part not supported, offer `node scripts/gap-report.mjs
@@ -95,7 +149,8 @@ Use this when the person asks for an SBOM of their deployed stack.
 10. Run `node scripts/collect.mjs <repository> --instance <name> --approved
     <hash>`. It lists each host's packages, reads each container's image from
     its registry (minutes, for a large one), and each lockfile at its commit. For "log in to the registry", the person logs in; you do
-    not.
+    not. For an image in ECR on ECS, the script gets a registry token from
+    the AWS CLI for that one read; it is never shown or saved.
 11. Run `node scripts/build.mjs <repository> --instance <name>`, then
     `scripts/check.mjs` and `scripts/privacy.mjs` on the file it writes, as
     in "Check a file" below. Show both summaries and the file's path. When it
@@ -138,10 +193,10 @@ and each host's approval are saved.
    They set it there, never in this chat.
 4. The person adds the line. Do not edit their deploy script unless they ask.
 
-To repeat every saved instance on a schedule, the line is
+To repeat every saved app instance on a schedule, the line is
 `node scripts/repeat.mjs <repository> --all`. It runs them one after the
 other and reports each, with the one `APPSEC_WATCH_URL` and token that
-all the instances share.
+all the app instances share.
 
 ## Check a file
 

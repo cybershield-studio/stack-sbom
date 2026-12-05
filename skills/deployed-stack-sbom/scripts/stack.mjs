@@ -7,6 +7,7 @@
  * commit that starts a git one, never reaches them. Pure.
  */
 
+import { AWS_ECS_KEYS, awsEcsProblems } from "./aws-ecs.mjs";
 import { privateKinds } from "./private-values.mjs";
 import { VALUES } from "./questions.mjs";
 
@@ -73,9 +74,50 @@ export const KEYS = {
   draft: ["instance"],
   instance: ["name", "bom_ref", "address", "environment", "environment_asked", "data_kinds", "data_kinds_asked", "data_kinds_in_file", "asset", "stop_before_upload", "units"],
   data_kind: ["kind", "where"],
-  unit: ["name", "kind", "bom_ref", "where", "exposure", "image_source", "approved_commands", "compose_project", "folder", "dockerfile", "commit", "lockfile", "dev_shipped"],
+  unit: ["name", "kind", "bom_ref", "where", "exposure", "image_source", "approved_commands", "compose_project", "folder", "dockerfile", "commit", "lockfile", "dev_shipped", "detected"],
 };
-const ALL_KEYS = new Set([...Object.values(KEYS).flat(), "new", "label", "id", "watch_url", "here", "ssh_alias", "ssh_host", "host", "platform"]);
+const ALL_KEYS = new Set([...Object.values(KEYS).flat(), "new", "label", "id", "watch_url", "here", "ssh_alias", "ssh_host", "host", "platform", "aws_ecs", ...AWS_ECS_KEYS]);
+
+/**
+ * A detected unit's key, as detect.mjs gives it (amendment 2026-12-04,
+ * §10.3): its kind and a hash of what defines it, never a path, so the saved
+ * answers hold no path the privacy check could flag.
+ */
+export const DETECTED_KEY = /^(?:container|application|image):[0-9a-f]{16}$/;
+const MAX_KEYS = 200;
+/** The kind of unit a detected unit can be: an image runs as a container. A host is never detected (K14b). */
+export const UNIT_KIND_OF = { container: "container", image: "container", application: "application" };
+const KEY_WORDS = "a detected unit's key, as detect.mjs prints it (kind:16 hex digits)";
+
+/** The file's `not_mine`, the detected units the person said are not theirs: the problem, or null. */
+function notMineProblem(value) {
+  if (!Array.isArray(value) || value.length > MAX_KEYS) return `not_mine must be a list of at most ${MAX_KEYS} detected-unit keys`;
+  if (!value.every((key) => typeof key === "string" && DETECTED_KEY.test(key))) return `not_mine must hold ${KEY_WORDS} only`;
+  return new Set(value).size === value.length ? null : "not_mine lists a key twice";
+}
+
+/**
+ * The problems of the detected-unit keys anywhere in the file: its own
+ * `not_mine` and every unit's `detected`, in every app instance, not only the
+ * one a script runs on: a save writes them all back (Codex, K14 round 1).
+ * Every script that reads stack.json refuses a file with one.
+ */
+export function fileProblems(stack) {
+  if (!isObject(stack)) return [];
+  const problems = stack.not_mine === undefined ? [] : [notMineProblem(stack.not_mine)];
+  for (const [index, instance] of (Array.isArray(stack.instances) ? stack.instances : []).entries()) {
+    const units = isObject(instance) && Array.isArray(instance.units) ? instance.units : [];
+    for (const [at, unit] of units.entries()) {
+      if (!isObject(unit) || unit.detected === undefined || unit.detected === null) continue;
+      const where = `instances[${index}].units[${at}].detected`;
+      // Every link of every app instance, as a draft is checked: a reader of one app instance must not pass a broken link in another (Codex, K14b round 2).
+      if (!(typeof unit.detected === "string" && DETECTED_KEY.test(unit.detected))) problems.push(`${where} must be ${KEY_WORDS}, or null`);
+      else if (UNIT_KIND_OF[unit.detected.split(":")[0]] !== unit.kind) problems.push(`${where} is a detected ${unit.detected.split(":")[0]}, which a ${unit.kind} unit cannot be`);
+      else if (units.findIndex((other) => isObject(other) && other.detected === unit.detected) !== at) problems.push(`${where} is linked to another unit of this app instance too`);
+    }
+  }
+  return problems.filter(Boolean);
+}
 
 /** Checks one draft of one app instance. Returns the clean instance, or the problems. */
 export function validate(draft) {
@@ -137,16 +179,18 @@ export function validate(draft) {
     names.add(unit.name);
     need(VALUES.kind.includes(unit.kind), `${where}.kind must be one of ${VALUES.kind.join(", ")}`);
     oneOf(unit.exposure, VALUES.exposure, `${where}.exposure`);
-    // The hash of the probe and collection commands the person approved for this host (design §5.5, §5.8 item 4).
+    // The hash of the probe and collection commands the person approved for this host (design §5.5, §5.8 item 4),
+    // or for this container on ECS, which the skill reaches with the person's AWS profile (amendment 2026-12-04 §3.4).
     if (unit.approved_commands !== undefined && unit.approved_commands !== null) {
-      need(unit.kind === "host" && typeof unit.approved_commands === "string" && /^[0-9a-f]{64}$/.test(unit.approved_commands), `${where}.approved_commands is a host's approved list hash, as scripts/probe.mjs --dry-run prints it`);
+      const reached = unit.kind === "host" || (unit.kind === "container" && isObject(unit.where) && unit.where.aws_ecs !== undefined);
+      need(reached && typeof unit.approved_commands === "string" && /^[0-9a-f]{64}$/.test(unit.approved_commands), `${where}.approved_commands is the approved list hash of a host or of a container on ECS, as scripts/probe.mjs --dry-run prints it`);
     }
     // The repository folder an application is built from, as detect prints it (`.` for the root): the lockfile probe reads that one (Codex, K2b round 6).
     if (unit.folder !== undefined && unit.folder !== null) {
       // A container's `folder`: the app it bundles, in a workspace whose lockfile is at the root (Codex, K6 round 1).
       need((unit.kind === "application" || unit.kind === "container") && typeof unit.folder === "string" && (unit.folder === "." || /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w.@+-]+(?:\/[\w.@+-]+)*$/.test(unit.folder)), `${where}.folder is an application's folder inside the repository, as detect prints it`);
     }
-    // The commit an application on a platform serves now (design §5.4, question 6): its lockfile is read at that commit.
+    // The commit an application on a platform serves now, or the one checked out on its host (design §5.4, question 6; amendment §11.4): its lockfile is read at that commit.
     if (unit.commit !== undefined && unit.commit !== null) {
       need(unit.kind === "application" && typeof unit.commit === "string" && /^[0-9a-f]{7,40}$/.test(unit.commit), `${where}.commit is the live commit of an application, 7 to 40 lower-case hex digits`);
     }
@@ -165,6 +209,14 @@ export function validate(draft) {
     if (unit.dockerfile !== undefined && unit.dockerfile !== null) {
       need(unit.kind === "container" && typeof unit.dockerfile === "string" && /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w.@+-]+(?:\/[\w.@+-]+)*$/.test(unit.dockerfile), `${where}.dockerfile is the path of a Dockerfile inside the repository, as detect prints it`);
     }
+    // The detected unit this unit came from, once the person said so (detect.mjs, amendment 2026-12-04 §10.2).
+    // The same checks as `answers.mjs link`, for a draft too (Codex, K14b round 1): a key of the unit's kind, never on a host, once in an app instance.
+    if (unit.detected !== undefined && unit.detected !== null) {
+      if (need(typeof unit.detected === "string" && DETECTED_KEY.test(unit.detected), `${where}.detected is ${KEY_WORDS}, or null`)) {
+        need(UNIT_KIND_OF[unit.detected.split(":")[0]] === unit.kind, `${where}.detected is a detected ${unit.detected.split(":")[0]}, which a ${unit.kind} unit cannot be`);
+        need(units.findIndex((other) => isObject(other) && other.detected === unit.detected) === index, `${where}.detected is linked to another unit of this app instance too`);
+      }
+    }
     // The Compose project a container part runs in, when one host runs two (Codex, K2b round 4).
     if (unit.compose_project !== undefined && unit.compose_project !== null) {
       need(unit.kind === "container" && typeof unit.compose_project === "string" && /^[a-z0-9][a-z0-9_-]{0,62}$/.test(unit.compose_project), `${where}.compose_project is a container's Compose project name`);
@@ -178,15 +230,21 @@ export function validate(draft) {
         need((oneShape(place, [["here"]]) && place.here === true) || (oneShape(place, [["ssh_alias"]]) && typeof place.ssh_alias === "string" && SSH_ALIAS.test(place.ssh_alias) && place.ssh_alias.toLowerCase() !== "localhost")
           || (oneShape(place, [["ssh_host"]]) && typeof place.ssh_host === "string" && SSH_HOST.test(place.ssh_host)),
           `${where}.where must be { "here": true }, { "ssh_alias": … }, an alias from ~/.ssh/config with no dot, or { "ssh_host": "[user@]host" }, a host name with a dot`);
+      } else if (unit.kind === "container" && isObject(place) && place.aws_ecs !== undefined) {
+        // Route J: a container on ECS, read with the person's AWS profile (amendment 2026-12-04 §3).
+        if (need(oneShape(place, [["aws_ecs"]]), `${where}.where must be { "aws_ecs": … } alone`)) problems.push(...awsEcsProblems(place.aws_ecs, `${where}.where.aws_ecs`));
+        for (const field of ["compose_project"]) need(unit[field] === undefined || unit[field] === null, `${where}.${field} is for a container on a Docker host`);
       } else if (unit.kind === "container") {
-        need(oneShape(place, [["host"]]) && typeof place.host === "string", `${where}.where must be { "host": <the name of a host unit> }`);
+        need(oneShape(place, [["host"]]) && typeof place.host === "string", `${where}.where must be { "host": <the name of a host unit> } or { "aws_ecs": { "profile", "region", and a stack, a cluster with its service, or a schedule } }`);
       } else if (unit.kind === "application") {
-        need(oneShape(place, [["platform"]]) && typeof place.platform === "string" && place.platform.trim() !== "", `${where}.where must be { "platform": … }`);
+        // On a host: source cloned on a VM and run there (amendment 2026-12-04 §11.4, slice K17).
+        need((oneShape(place, [["platform"]]) && typeof place.platform === "string" && place.platform.trim() !== "") || (oneShape(place, [["host"]]) && typeof place.host === "string"),
+          `${where}.where must be { "platform": … }, or { "host": <the name of a host unit> } for source run on a host`);
       }
     }
   });
   for (const [index, unit] of units.entries()) {
-    if (unit?.kind === "container" && isObject(unit.where) && typeof unit.where.host === "string") {
+    if ((unit?.kind === "container" || unit?.kind === "application") && isObject(unit.where) && typeof unit.where.host === "string") {
       need(units.some((other) => other?.kind === "host" && other.name === unit.where.host), `instance.units[${index}].where.host must name a host unit of this instance`);
     }
   }
