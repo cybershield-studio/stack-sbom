@@ -137,6 +137,19 @@ Use this when the person asks for an SBOM of their deployed stack.
    each AWS profile and region, and ask the person to approve it. A hash
    every host and every container on ECS saved as `approved_commands` is
    already approved. Never run ssh, docker, aws or syft yourself.
+   Put the message in two parts, each with its own heading, so the person
+   cannot mistake who runs what:
+   - **Part A, "The skill runs these (your approval needed)"**: the command
+     list, the hosts with their hash, and the AWS profiles. The person runs
+     none of it.
+   - **Part B, "You run these, in your own terminal"**: the steps only the
+     person can do before the probe, numbered, each command alone in its
+     own code block, never wrapped into a sentence. For example: add the
+     key to their ssh agent (`ssh-add <key file>`), log in to a private
+     registry the images come from, or sign in to an AWS profile. Name what
+     each step is for in one sentence above its block. With none, write
+     "Nothing for you to run." Never put a Part B command in Part A.
+   End with two separate asks: approve Part A, and say when Part B is done.
 8. On approval, run it with `--approved <hash>` in place of `--dry-run`,
    and save the hash as the `approved_commands` of each host and of each
    container on ECS. For a container on ECS, tell the person: the skill

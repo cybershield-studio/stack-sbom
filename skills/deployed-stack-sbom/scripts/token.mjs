@@ -25,7 +25,12 @@ function shellWord(value) {
   return /^[A-Za-z0-9:/._-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-/** The command the person runs once, in their own terminal, to store the token for this address. */
+/**
+ * The command the person runs once, in their own terminal, to store the token for this address.
+ * @param {string} watch
+ * @param {string} [platform] any `process.platform` value; the default is this machine's
+ * @returns {string | null}
+ */
 export function storeCommand(watch, platform = process.platform) {
   const address = shellWord(watch);
   // -w last, with no value: the store asks for the token and hides what the person types.
@@ -34,7 +39,12 @@ export function storeCommand(watch, platform = process.platform) {
   return null;
 }
 
-/** The lookup in this platform's store, as [command, arguments]; null where there is none. */
+/**
+ * The lookup in this platform's store, as [command, arguments]; null where there is none.
+ * @param {string} watch
+ * @param {string} platform
+ * @returns {[string, string[]] | null}
+ */
 function lookupCommand(watch, platform) {
   if (platform === "darwin") return ["security", ["find-generic-password", "-s", TOKEN_SERVICE, "-a", watch, "-w"]];
   if (platform === "linux") return ["secret-tool", ["lookup", "service", TOKEN_SERVICE, "address", watch]];
@@ -45,6 +55,9 @@ function lookupCommand(watch, platform) {
  * The token for this address, and where it came from: `environment`, `keychain`
  * (either store), or none. The store's own output on error is never read: it
  * can name the item, never the value, but nothing of it is needed.
+ * @param {string} watch
+ * @param {{ env?: Record<string, string | undefined>, platform?: string }} [options] the environment and platform; the defaults are this process's
+ * @returns {{ token: string, source: "environment" | "keychain" | null }}
  */
 export function findToken(watch, { env = process.env, platform = process.platform } = {}) {
   const fromEnv = env.APPSEC_WATCH_TOKEN ?? "";
