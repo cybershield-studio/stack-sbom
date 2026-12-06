@@ -11,8 +11,8 @@
 # answers and with the command list you approved. It runs where the deploy
 # runs, with the access the deploy already has: Node.js 24 or later and Syft,
 # ssh to each host, the registry login, and APPSEC_WATCH_TOKEN in the
-# environment (an "Upload only" token is enough), with APPSEC_WATCH_URL when
-# the asset is not in the production AppSec Watch.
+# environment (an "Upload only" token is enough). On your own Mac or Linux
+# machine, the token stored in its secret store is enough instead.
 #
 # With several app instances in one repository, name the one this deploy
 # serves. On a schedule, --all in place of --instance repeats each of them.

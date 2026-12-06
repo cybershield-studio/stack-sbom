@@ -157,20 +157,30 @@ Use this when the person asks for an SBOM of their deployed stack.
     says a saved lockfile was not added, add `--without-lockfile` only on the person's word.
 12. Ask: upload, or keep the file? Skip the question only when the person
     saved `stop_before_upload: false`.
-13. On a yes (or with that saved setting), the person sets
-    `APPSEC_WATCH_TOKEN` in their own shell, never in this chat. An
-    "Upload only" token is enough: the skill only uploads. The person makes
-    it under API access in AppSec Watch Settings. Run
+13. On a yes (or with that saved setting), run
     `node scripts/upload.mjs <repository> --instance <name>`, with `--yes`
-    after the person's yes. It refuses to send a file with privacy hits until the
-    person has looked at each (then `--privacy-reviewed`), or one that lost
-    the packages of a part the last upload held, unless the person says so
-    (then `--allow-missing`). Show its answer as it words it.
-    `APPSEC_WATCH_URL` names the AppSec Watch to send to; production when
-    unset. Every app instance of a repository uploads to one AppSec Watch
-    account: one address and one token. A saved asset id belongs to its
-    address: when the script says the address differs, the address set is
-    likely wrong. Ask the person which one they mean.
+    after the person's yes. Do not ask for a token or an address first: the
+    script finds the token itself, in `APPSEC_WATCH_TOKEN` or in the
+    system's secret store (the macOS Keychain, or the Secret Service on
+    Linux), and sends to AppSec Watch at https://cybershieldstudio.com.
+    - "No upload token was found": show the person the store line it
+      prints. They make an "Upload only" token under API access in AppSec
+      Watch Settings, run that line in their own terminal, and paste the
+      token at its hidden prompt. Never in this chat, and never through
+      the `!` prefix: only a terminal of their own keeps the token out of
+      the conversation. It is stored once, for every later upload. Then
+      run the upload again.
+    - Never read the secret store yourself (`security
+      find-generic-password`, `secret-tool lookup`): only the script does.
+    - It refuses to send a file with privacy hits until the person has
+      looked at each (then `--privacy-reviewed`), or one that lost the
+      packages of a part the last upload held, unless the person says so
+      (then `--allow-missing`). Show its answer as it words it.
+    - Every app instance of a repository uploads to one AppSec Watch
+      account. `APPSEC_WATCH_URL` changes the address only to test against
+      another AppSec Watch; never tell a person to set it. A saved asset id
+      belongs to its address: when the script says the address differs,
+      ask the person which one they mean.
 
 Do not write a collector or run a scanner for the person, even when asked.
 
@@ -189,14 +199,16 @@ and each host's approval are saved.
    serves. For an application alone on GitHub, offer
    `assets/github-action.yml`, and tell them its limit.
 3. Tell them to make an "Upload only" token for the place the deploy runs,
-   under API access in AppSec Watch Settings.
-   They set it there, never in this chat.
+   under API access in AppSec Watch Settings. On a server or in CI, they
+   set it there as `APPSEC_WATCH_TOKEN`; on their own Mac or Linux
+   machine, the token in the secret store (step 13 above) is enough. Never
+   in this chat.
 4. The person adds the line. Do not edit their deploy script unless they ask.
 
 To repeat every saved app instance on a schedule, the line is
 `node scripts/repeat.mjs <repository> --all`. It runs them one after the
-other and reports each, with the one `APPSEC_WATCH_URL` and token that
-all the app instances share.
+other and reports each, with the one token that all the app instances
+share.
 
 ## Check a file
 

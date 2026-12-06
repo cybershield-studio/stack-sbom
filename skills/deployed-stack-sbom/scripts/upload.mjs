@@ -5,11 +5,13 @@
  *
  *   node scripts/upload.mjs <repository> --instance <name> --yes [--privacy-reviewed] [--allow-missing] [--use-saved-asset] [--json]
  *
- * - The token comes from `APPSEC_WATCH_TOKEN` in the environment, never from
- *   an argument or a file, and is never printed. With none, nothing is sent,
- *   and the run ends with what the person can do with the file instead
- *   (design §0.1 item 7).
- * - The address is `APPSEC_WATCH_URL`, by default https://cybershieldstudio.com.
+ * - The token comes from `APPSEC_WATCH_TOKEN` in the environment, else from
+ *   the system's secret store, under this address (`token.mjs`, K18); never
+ *   from an argument or a file, and it is never printed. With none, nothing
+ *   is sent, and the run ends with the command that stores one and what the
+ *   person can do with the file instead (design §0.1 item 7).
+ * - The address is https://cybershieldstudio.com. `APPSEC_WATCH_URL` changes
+ *   it, to test against another AppSec Watch; a person never needs to set it.
  * - `--yes` is the person's yes in this run (design §6 rule 4), unless they
  *   saved `stop_before_upload: false`.
  * - A file the privacy check flags is not sent unless the person has looked
@@ -46,6 +48,7 @@ import { gzipSync } from "node:zlib";
 import { answersKey, partsKey, writeInside } from "./files.mjs";
 import { findPrivate } from "./private-values.mjs";
 import { readAssetInventory } from "./reader.mjs";
+import { findToken, storeCommand } from "./token.mjs";
 import { DEFAULT_WATCH_URL, fail, loadInstance, onlyArgument, plain, recordName, redacted, instanceHash, isWatchAddress, watchAddress } from "./session.mjs";
 
 const USAGE = "Usage: node scripts/upload.mjs <repository> --instance <name> --yes [--privacy-reviewed] [--allow-missing] [--use-saved-asset] [--json]";
@@ -53,13 +56,21 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** The server scans in the request, for up to 300 seconds (AppSec Watch design §20.5). */
 const TIMEOUT_MS = 330_000;
 
-/** What the person can do with the file when it is not sent (design §5.12). */
-const WITHOUT_TOKEN = [
-  "Nothing was sent: APPSEC_WATCH_TOKEN is not set. The file is yours to keep. Next steps:",
-  "  1. Keep the file. It is plain CycloneDX.",
-  "  2. Use it with another tool: Grype, Trivy and Dependency-Track read CycloneDX and ignore the cybershield:* properties.",
-  "  3. Upload it to AppSec Watch: in the console, or set APPSEC_WATCH_TOKEN in your shell (not in this chat) and upload again.",
-].join("\n");
+/** What the person can do with the file when it is not sent (design §5.12), and how to store a token for this address (K18). */
+function withoutToken(watch) {
+  const store = storeCommand(watch);
+  return [
+    "Nothing was sent: no upload token was found. The file is yours to keep. Next steps:",
+    "  1. Keep the file. It is plain CycloneDX.",
+    "  2. Use it with another tool: Grype, Trivy and Dependency-Track read CycloneDX and ignore the cybershield:* properties.",
+    "  3. Upload it to AppSec Watch, in the console; or make an \"Upload only\" token under API access in AppSec Watch Settings and store it once.",
+    ...(store
+      ? ["     In your own terminal, not in this chat, run this line, and paste the token at its prompt (what you type is hidden):",
+        `       ${store}`,
+        "     Then upload again. Where the upload runs without you (a deploy, CI), set APPSEC_WATCH_TOKEN there instead."]
+      : ["     Set APPSEC_WATCH_TOKEN in the shell that runs the upload (not in this chat), then upload again."]),
+  ].join("\n");
+}
 
 /** The units of a file that hold packages, by bom-ref, from the reader's own reading. */
 function unitsWithPackages(summary) {
@@ -92,7 +103,9 @@ async function main(argv) {
   const root = path.resolve(repository);
   const instance = loadInstance(root, name);
   // The token never reaches the output, even when an answer or an error echoes it (Codex, K5 round 1).
-  const token = process.env.APPSEC_WATCH_TOKEN ?? "";
+  // It is read once the address is known: the secret store keeps one for each address (K18).
+  let token = "";
+  let tokenSource = null;
   const scrub = (value) => (token ? value.split(token).join("[the token]") : value);
   // The text is written from the same hidden values as the JSON: a label the API returns passes the privacy check first (Codex, K5 round 4).
   const say = (out, text) => {
@@ -135,13 +148,6 @@ async function main(argv) {
   const watch = watchAddress(process.env.APPSEC_WATCH_URL || DEFAULT_WATCH_URL);
   if (!watch) fail("APPSEC_WATCH_URL must be an https address with no query (http only for this machine): the token would travel in the clear.");
 
-  // No token: nothing will be sent, so the checks that matter only for a send come after this (Codex, K5 round 8).
-  if (!token) {
-    say({ sent: false, reason: "no token", file: path.relative(root, file) }, `${WITHOUT_TOKEN}\n\nThe file: ${plain(path.relative(root, file))}`);
-    process.exitCode = 1;
-    return;
-  }
-
   const read = readAssetInventory(text);
   if (!read.ok) {
     say({ sent: false, reason: "refused by the reader", problems: read.problems }, "Not sent: AppSec Watch would refuse this file. Run scripts/check.mjs on it to see why.");
@@ -182,9 +188,13 @@ async function main(argv) {
   const savedAt = !savedId ? null : typeof instance.asset.watch_url === "string" ? instance.asset.watch_url
     : recorded?.asset_id === savedId && typeof recorded.watch_url === "string" ? recorded.watch_url : null;
   if (savedAt && savedAt !== watch) {
-    fail([`The saved asset ${plain(instance.asset.id)} is in AppSec Watch at ${plain(savedAt)}, and APPSEC_WATCH_URL is ${plain(watch)}. Nothing was sent. Ask the person which they mean:`,
-      `  - that asset: set APPSEC_WATCH_URL to ${plain(savedAt)} and upload again;`,
-      "  - this address: save a new asset answer for it (question 9 of references/questions.md), then upload again."].join("\n"));
+    // APPSEC_WATCH_URL is a test setting (owner, 2026-12-05): the way back to the saved asset names it only as that (Codex, K18 round 1).
+    const back = savedAt === DEFAULT_WATCH_URL
+      ? `  - that asset: unset APPSEC_WATCH_URL, which only a test sets, and upload again;`
+      : `  - that asset, in a test AppSec Watch: upload again with APPSEC_WATCH_URL set to ${plain(savedAt)}, a setting for tests only;`;
+    fail([`The saved asset ${plain(instance.asset.id)} is in AppSec Watch at ${plain(savedAt)}, and this upload goes to ${plain(watch)}. Nothing was sent. Ask the person which they mean:`,
+      "  - this address: save a new asset answer for it (question 9 of references/questions.md), then upload again;",
+      back].join("\n"));
   }
   const now = unitsWithPackages(read.summary);
   const names = new Map(read.summary.units.map((unit) => [unit.ref, unit.name]));
@@ -228,7 +238,18 @@ async function main(argv) {
     query.set("label", instance.asset.label);
   } else fail("Which asset does this update? Ask question 9 of references/questions.md and save the answer.");
 
+  // The token last, once every check has passed: the secret store may ask the person to unlock it (Codex, K18 round 1),
+  // and a check that stops the upload, such as an asset saved at another address, says what is wrong (Codex, K18 round 2).
+  ({ token, source: tokenSource } = findToken(watch));
+  if (!token) {
+    say({ sent: false, reason: "no token", file: path.relative(root, file), store_command: storeCommand(watch) }, `${withoutToken(watch)}\n\nThe file: ${plain(path.relative(root, file))}`);
+    process.exitCode = 1;
+    return;
+  }
+
   const url = new URL(`${watch}/api/appsec/v1/assets/upload?${query}`);
+  // Only a test changes the address: a person on the default one has nothing to check (owner, 2026-12-05).
+  const watchNote = watch === DEFAULT_WATCH_URL ? "" : `The address ${plain(watch)} comes from APPSEC_WATCH_URL, a setting for tests: check it. `;
 
   const body = gzipSync(Buffer.from(text, "utf8"));
   let response;
@@ -247,7 +268,7 @@ async function main(argv) {
     return;
   }
   if (response.status >= 300 && response.status < 400) {
-    say({ sent: true, status: response.status, code: null, message: "redirected" }, `Not confirmed (${response.status}): the address answered with a redirect, which is not followed. Check APPSEC_WATCH_URL. Nothing was recorded.`);
+    say({ sent: true, status: response.status, code: null, message: "redirected" }, `Not confirmed (${response.status}): the address answered with a redirect, which is not followed. ${watchNote}Nothing was recorded.`);
     process.exitCode = 1;
     return;
   }
@@ -261,7 +282,7 @@ async function main(argv) {
   // Accepted only as the API says it: a 200 from a proxy or another page is not an upload (Codex, K5 round 1).
   const accepted = (response.status === 200 || response.status === 201) && answer?.status === "accepted" && typeof answer?.asset?.id === "string" && answer.asset.id !== "";
   if (!accepted && (response.status === 200 || response.status === 201)) {
-    say({ sent: true, status: response.status, code: null, message: "the answer is not AppSec Watch's" }, `Not confirmed (${response.status}): the answer is not an AppSec Watch upload answer. Check APPSEC_WATCH_URL. Nothing was recorded.`);
+    say({ sent: true, status: response.status, code: null, message: "the answer is not AppSec Watch's" }, `Not confirmed (${response.status}): the answer is not an AppSec Watch upload answer. ${watchNote}Nothing was recorded.`);
     process.exitCode = 1;
     return;
   }
@@ -313,7 +334,9 @@ async function main(argv) {
     (shown) => [`Refused (${shown.status}${shown.code ? `, ${plain(shown.code)}` : ""}): ${plain(shown.message ?? "AppSec Watch gave no reason.")}`,
       ...(shown.assets.length > 0 ? [`  Assets it names: ${shown.assets.map((label) => plain(label ?? "?")).join(", ")}`] : []),
       shown.code === "same_source_key" || shown.code === "source_mismatch" ? "  Ask the person which asset this file is, and save that answer. This script never forces it." : null,
-      shown.code === "unauthorized" ? "  Check APPSEC_WATCH_TOKEN in your shell. It was not printed." : null].filter(Boolean).join("\n"));
+      shown.code === "unauthorized" ? (tokenSource === "keychain"
+        ? `  The token stored for ${plain(watch)} was refused. It was not printed. Make a new one and store it again: ${storeCommand(watch)}`
+        : "  The token in APPSEC_WATCH_TOKEN was refused. It was not printed.") : null].filter(Boolean).join("\n"));
   process.exitCode = 1;
 }
 

@@ -77,10 +77,21 @@ CycloneDX file, with each part's facts (exposure, who builds the image, the
 image's base, its start command), then checks it as above. A part it could
 not collect is in the file as "not collected", with the reason.
 
-**Upload it, if you want.** With your yes, and a token you set in your own
-shell (`APPSEC_WATCH_TOKEN`; make it "Upload only" under API access in
-AppSec Watch Settings, since the skill only uploads), the skill uploads the file to AppSec Watch: as a
-new asset the first time, as an update of that asset after. It does not
+**Upload it, if you want.** With your yes, the skill uploads the file to
+AppSec Watch: as a new asset the first time, as an update of that asset
+after. It needs a token: make it "Upload only" under API access in AppSec
+Watch Settings, since the skill only uploads. Store it once, in your own
+terminal, never in the chat: the first upload without one prints the line
+to run, and that line asks for the token at a hidden prompt. On a Mac:
+
+```bash
+security add-generic-password -U -s appsec-watch-token -a https://cybershieldstudio.com -w
+```
+
+On Linux, the line uses `secret-tool` (the Secret Service). The token is
+kept in your system's secret store, for that AppSec Watch address only, and
+only the upload script reads it. `APPSEC_WATCH_TOKEN` in the environment
+works too, and is read first. It does not
 send a file with privacy hits you have not looked at, or one that lost the
 packages of a part the last upload had, unless you say so. Without a token,
 you keep the file: it is plain CycloneDX, for any tool that reads it.
@@ -119,8 +130,9 @@ sh <path to the skill>/assets/deploy-hook.sh <repository> --instance <name>
 It runs every step from your saved answers, with the command list you
 approved, and asks nothing. It uploads only when you saved "do not ask
 before each upload" (`stop_before_upload: false`), with
-`APPSEC_WATCH_TOKEN` set where the deploy runs: make that token "Upload
-only". It stops, and keeps the file, when the list changed with a new
+`APPSEC_WATCH_TOKEN` set where the deploy runs (or the token in the
+secret store, when the deploy runs on your own machine): make that token
+"Upload only". It stops, and keeps the file, when the list changed with a new
 version of the skill, when the privacy check finds something, or when a
 part the last upload held has no packages now: each of those needs you. It
 never fails the deploy. For an application on a platform, add
