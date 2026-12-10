@@ -1,0 +1,554 @@
+#!/usr/bin/env node
+/**
+ * Grype on the standard copy, here, when the person picks it (export design
+ * §5a.2, §5a.3; slice X3).
+ *
+ *   node scripts/grype.mjs <repository> --instance <name> --status [--json]
+ *   node scripts/grype.mjs <repository> --instance <name> [--names keep|neutral] [--download] [--docker] [--json]
+ *   node scripts/grype.mjs --file <inventory.cdx.json> --out <folder> [--json]
+ *
+ * - `--status` runs nothing and writes nothing. It says, before question 11
+ *   is asked, what choice 2 would need here: Grype ready, Grype's database
+ *   to download first (`DATABASE_SIZE`), Grype from its image in Docker, or
+ *   nothing to run it with. The agent adds its note to choice 2, so the
+ *   person decides knowing the size.
+ * - Grype installed with no database yet: it stops and exits 3 unless
+ *   `--download`, the person's yes to that download.
+ * - It runs `export.mjs` first, then Grype once for each part's file, with
+ *   that part's distribution, and writes `.deployed-stack-sbom/grype/<app
+ *   instance>/`: Grype's JSON for each part and one `findings.json`, each
+ *   finding once when two of Grype's matchers report it. The second form
+ *   writes beside the export in `<folder>`; the comparison scripts use it.
+ * - It never installs Grype. An installed Grype older than `grype_tested`
+ *   in `routes.json` stops the run; a newer one runs, with a warning.
+ * - Grype missing and Docker present: it prints the offer and the commands,
+ *   and exits 3: the agent asks the person. Only with `--docker`, after
+ *   their yes, it runs Grype from `grype_image`, the publisher's image named
+ *   by the digest of its multi-arch index. The container gets the part's
+ *   file read-only and `.deployed-stack-sbom/grype-db/` for Grype's
+ *   database, and nothing else: no Docker socket, no repository, no
+ *   credential. It runs as the person's own user, with a private `/tmp` in
+ *   memory: the image's own is not writable for that user. `TMPDIR` is the
+ *   database folder: Grype downloads its archive (218 MB) there, on disk,
+ *   not into the memory of a small Docker machine.
+ * - No configuration of the person's reaches a run: Grype reads only
+ *   `assets/grype-config.yaml`, which sets nothing, and no `GRYPE_*`
+ *   variable but the update check, switched off.
+ * - Grype's JSON goes straight from its standard output to its file, and
+ *   its messages to a log. The log is kept as `<part>.grype.log` only when
+ *   Grype fails, and named, never printed: Grype's error can name a package.
+ * - The last run's findings and logs are removed first, before any stop.
+ * - It prints a summary: counts by severity, how many have a fix, how many
+ *   are known exploited. Never a package or a finding: they are more
+ *   sensitive than the file. Then one offer of AppSec Watch.
+ *
+ * Exit: 0 every part read; 1 Grype failed on a part (the others still ran)
+ * or the export refused; 2 a usage error, Grype too old, Grype and Docker
+ * both missing, `--docker` with Grype installed, or no database in the
+ * comparison's form (it never downloads one); 3 ask the person first:
+ * Grype missing and Docker present (then `--docker`), or no database yet
+ * (then `--download`). `--status` exits 0, or 2 on a usage error.
+ */
+
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { MAX_BYTES, coverageRows, notCheckedRows, readAssetInventory, shrinkInventory } from "./reader.mjs";
+import { compareVersions } from "./capability.mjs";
+import { fail, plain, redacted } from "./cli.mjs";
+import { folderInside, writeInside } from "./files.mjs";
+import { ownFolder } from "./export.mjs";
+import { findToken } from "./token.mjs";
+
+const USAGE = [
+  "Usage: node scripts/grype.mjs <repository> --instance <name> --status [--json]",
+  "       node scripts/grype.mjs <repository> --instance <name> [--names keep|neutral] [--download] [--docker] [--json]",
+  "       node scripts/grype.mjs --file <inventory.cdx.json> --out <folder> [--json]",
+].join("\n");
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROUTES = JSON.parse(readFileSync(path.join(HERE, "..", "routes.json"), "utf8"));
+const CONFIG = path.join(HERE, "..", "assets", "grype-config.yaml");
+const INSTALL = "Install Grype: on a Mac, brew install grype; on Linux, see https://github.com/anchore/grype#installation. The skill installs nothing.";
+/** A large image's match can take minutes; the first run also downloads the database. */
+const TIMEOUT_MS = 30 * 60 * 1000;
+
+export const SEVERITIES = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"];
+
+/**
+ * Measured 2026-12-09, Grype 0.121.3, database schema v6: the archive Grype
+ * downloads is 218 MB, and the database takes 3.5 GB once unpacked; the
+ * image, 88 MB. Measure again when `grype_tested` moves.
+ */
+export const DATABASE_SIZE = "about 220 MB to download, 3.5 GB on disk once unpacked";
+export const IMAGE_SIZE = "about 90 MB";
+
+/**
+ * The free check's sentence until slice F1 is built (export design §5a.3):
+ * what `components/appsec-site/SbomCheckResult.tsx` shows today. The test
+ * holds it equal to the design's.
+ */
+export const FREE_CHECK_SENTENCE = "AppSec Watch's free check reads this file once, with no account, and keeps nothing. It shows the matches by severity and the ones to look at first: open <address> and choose <the full file>.";
+
+// ── Grype's output (moved from app_stack/compare/compare_grype.py) ─────────
+
+const PREFIXED_CVE = /^[A-Z]+-(CVE-\d{4}-\d+)$/;
+
+/** `DEBIAN-CVE-2025-1234` → `CVE-2025-1234`; other ids upper-cased and kept. */
+export function normId(value) {
+  const upper = String(value ?? "").trim().toUpperCase();
+  return PREFIXED_CVE.exec(upper)?.[1] ?? upper;
+}
+
+/**
+ * One version written several ways: `0:1.2-3` (an rpm with a zero epoch) is
+ * `1.2-3`; Go's `v1.20.1` and `go1.27.3` are `1.20.1` and `1.27.3`; a Debian
+ * binary rebuild `…-1+b1` is its source version `…-1`.
+ */
+export function normVersion(version) {
+  return String(version ?? "").trim().replace(/^0:/, "").replace(/^(?:v|go)(?=\d)/, "").replace(/\+b\d+$/, "");
+}
+
+const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+const listOf = (value) => (Array.isArray(value) ? value.filter(isRecord) : []);
+const exploited = (vulnerability) => Array.isArray(vulnerability?.knownExploited) && vulnerability.knownExploited.length > 0;
+
+/**
+ * The findings of one part from Grype's JSON, in a plain form, each once
+ * (unit, package, version, id) when two of Grype's matchers report it.
+ * `unit` is `{ name, ref }`: its name in the index, its bom-ref in the full file.
+ */
+export function findingsOf(unit, grype) {
+  const found = [];
+  const seen = new Map();
+  for (const match of listOf(grype?.matches)) {
+    const vulnerability = isRecord(match.vulnerability) ? match.vulnerability : {};
+    const artifact = isRecord(match.artifact) ? match.artifact : {};
+    const related = listOf(match.relatedVulnerabilities);
+    const id = String(vulnerability.id ?? "");
+    const key = JSON.stringify([unit.ref, String(artifact.name ?? "").toLowerCase(), normVersion(artifact.version), id]);
+    const fix = isRecord(vulnerability.fix) ? vulnerability.fix : {};
+    const finding = {
+      unit: unit.name,
+      unit_ref: unit.ref,
+      package: String(artifact.name ?? ""),
+      version: String(artifact.version ?? ""),
+      purl: String(artifact.purl ?? ""),
+      id,
+      related: [...new Set(related.map((entry) => normId(entry.id)).filter((other) => other && other !== normId(id)))].sort(),
+      severity: SEVERITIES.includes(vulnerability.severity) ? vulnerability.severity : "Unknown",
+      fix_state: typeof fix.state === "string" && fix.state !== "" ? fix.state : "unknown",
+      fixed: Array.isArray(fix.versions) ? fix.versions.filter((version) => typeof version === "string") : [],
+      match_types: [...new Set(listOf(match.matchDetails).map((detail) => String(detail.type ?? "?")))].sort(),
+      known_exploited: exploited(vulnerability) || related.some(exploited),
+    };
+    const first = seen.get(key);
+    if (first) merge(first, finding);
+    else {
+      seen.set(key, finding);
+      found.push(finding);
+    }
+  }
+  return found;
+}
+
+const union = (a, b) => [...new Set([...a, ...b])].sort();
+
+/** A second matcher's report of one finding adds what it knows: its match type, related ids, fix, and known exploitation. */
+function merge(first, other) {
+  first.match_types = union(first.match_types, other.match_types);
+  first.related = union(first.related, other.related);
+  first.fixed = union(first.fixed, other.fixed);
+  first.known_exploited ||= other.known_exploited;
+  if (first.fix_state !== "fixed" && other.fix_state !== "unknown") first.fix_state = other.fix_state;
+  if (first.severity === "Unknown") first.severity = other.severity;
+  if (!first.purl) first.purl = other.purl;
+}
+
+/** Counts for the summary: never a package or an id. */
+export function countsOf(findings) {
+  const bySeverity = Object.fromEntries(SEVERITIES.map((severity) => [severity, 0]));
+  for (const finding of findings) bySeverity[finding.severity] += 1;
+  return {
+    findings: findings.length,
+    by_severity: bySeverity,
+    with_fix: findings.filter((finding) => finding.fix_state === "fixed").length,
+    known_exploited: findings.filter((finding) => finding.known_exploited).length,
+  };
+}
+
+// ── The run ────────────────────────────────────────────────────────────────
+
+/** A value for a shell line: quoted when it holds anything but plain characters. */
+const quote = (value) => (/^[A-Za-z0-9_./:@=-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`);
+
+/** Whether the installed Grype has a database, read with the run's own settings: none of the person's. */
+export function localDatabase() {
+  const result = spawnSync("grype", ["db", "status", "-o", "json", "-c", CONFIG], { encoding: "utf8", timeout: 60_000, env: cleanEnv() });
+  try {
+    return JSON.parse(result.stdout)?.valid === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the container's folder holds a database: Grype keeps it as `<schema>/vulnerability.db`. */
+export function containerDatabase(folder) {
+  try {
+    return readdirSync(folder).some((name) => existsSync(path.join(folder, name, "vulnerability.db")));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The note `--status` gives for choice 2 of question 11, or null when Grype
+ * is ready. `version` is the installed Grype's or null, `older` whether it
+ * is older than the tested one, `docker` whether Docker answers, `database`
+ * whether the database Grype would use is there.
+ */
+export function choiceNote({ version, older = false, docker, database }) {
+  if (version !== null && older) return `Grype ${version} is older than the tested ${ROUTES.grype_tested}: it must be updated first (the skill installs nothing).`;
+  if (version !== null) return database ? null : `The first time, Grype downloads its vulnerability database: ${DATABASE_SIZE}.`;
+  if (!docker) return "Grype is not installed here, and Docker does not answer: choice 2 needs Grype installed first (the skill installs nothing).";
+  const image = `Grype is not installed here: it would run from its publisher's image in Docker (${IMAGE_SIZE}), after a yes`;
+  return database ? `${image}.` : `${image}, and download its vulnerability database: ${DATABASE_SIZE}.`;
+}
+
+/** The installed Grype's version, or null when none answers. */
+export function grypeVersion() {
+  const result = spawnSync("grype", ["version"], { encoding: "utf8", timeout: 60_000, env: cleanEnv() });
+  if (result.error || result.status !== 0) return null;
+  return result.stdout.match(/^Version:\s*v?(\S+)/m)?.[1] ?? null;
+}
+
+/** Whether a Docker engine answers here. */
+export function dockerPresent() {
+  const result = spawnSync("docker", ["version", "--format", "{{.Server.Version}}"], { encoding: "utf8", timeout: 60_000 });
+  return !result.error && result.status === 0;
+}
+
+/** This process's environment without any `GRYPE_*` setting of the person's, and with Grype's update check off. */
+function cleanEnv() {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("GRYPE_")));
+  return { ...env, GRYPE_CHECK_FOR_APP_UPDATE: "false" };
+}
+
+/** Grype's own arguments for one part. Not `-q`: it hides Grype's error too. */
+const grypeArgs = (sbom, distro) => [`sbom:${sbom}`, ...(distro ? ["--distro", distro] : []), "-o", "json"];
+
+/** The local run of one part: Grype reads only the empty configuration. */
+export const localCommand = (file, distro) => ({ command: "grype", args: [...grypeArgs(file, distro), "-c", CONFIG] });
+
+/**
+ * The container run of one part (design §5a.2): the image by its index
+ * digest, the part's file read-only, the database folder (also Grype's
+ * temporary folder: the archive it downloads goes there, not to `/tmp` in
+ * memory), the person's own user, the update check off, no other mount, no
+ * socket, no terminal.
+ */
+export function dockerCommand(file, distro, database, { uid = process.getuid?.() ?? 0, gid = process.getgid?.() ?? 0, image = ROUTES.grype_image } = {}) {
+  const inside = `/sbom/${path.basename(file)}`;
+  return {
+    command: "docker",
+    args: ["run", "--rm", "--user", `${uid}:${gid}`, "--tmpfs", "/tmp:mode=1777", "-v", `${file}:${inside}:ro`, "-v", `${database}:/grype-db`,
+      "-e", "GRYPE_DB_CACHE_DIR=/grype-db", "-e", "TMPDIR=/grype-db", "-e", "GRYPE_CHECK_FOR_APP_UPDATE=false", image, ...grypeArgs(inside, distro)],
+  };
+}
+
+const shown = ({ command, args }) => [command, ...args].map(quote).join(" ");
+
+/**
+ * One run: Grype's JSON streamed to `out`, its messages to a log; neither is
+ * held in a buffer. On a failure the log stays beside it as `<part>.grype.log`
+ * and is named, never printed: Grype's error can name a package.
+ */
+function runTo({ command, args }, out, env) {
+  // Names no one can guess, made new: a link left at either path is never followed.
+  const unique = `${process.pid}.${randomBytes(8).toString("hex")}`;
+  const temporary = `${out}.${unique}.tmp`;
+  const log = `${out}.${unique}.log`;
+  const [fd, logFd] = [openSync(temporary, "wx"), openSync(log, "wx")];
+  let result;
+  try {
+    result = spawnSync(command, args, { stdio: ["ignore", fd, logFd], timeout: TIMEOUT_MS, env, cwd: path.dirname(out) });
+  } finally {
+    closeSync(fd);
+    closeSync(logFd);
+  }
+  const why = result.error ? (result.error.code === "ETIMEDOUT" ? "timed out" : "did not start") : result.status !== 0 ? `exit ${result.status ?? result.signal}` : null;
+  if (why !== null) {
+    rmSync(temporary, { force: true });
+    const kept = out.replace(/\.json$/, ".log");
+    renameSync(log, kept);
+    return { ok: false, why, log: kept };
+  }
+  rmSync(log, { force: true });
+  renameSync(temporary, out);
+  return { ok: true };
+}
+
+const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** X and Y of "AppSec Watch compares X of the Y packages in this file": the rows `check.mjs` prints. */
+export function coverageOf(text) {
+  let input = text;
+  if (Buffer.byteLength(input, "utf8") > MAX_BYTES) {
+    const shrunk = shrinkInventory(input);
+    if (shrunk.status !== "shrunk") return null;
+    input = shrunk.text;
+  }
+  const read = readAssetInventory(input);
+  if (!read.ok) return null;
+  const rows = [...coverageRows(read.summary.ecosystems), ...notCheckedRows(read.summary)];
+  return { compared: rows.filter((row) => row.compared).reduce((sum, row) => sum + row.count, 0), total: rows.reduce((sum, row) => sum + row.count, 0) };
+}
+
+/**
+ * The offer after Grype (design §5a.3), once. With an upload token, the
+ * upload; without, the free check. When AppSec Watch compares less than
+ * half of the packages, only that Grype is the better check here.
+ */
+export function offerLines({ findings, parts, coverage, token, address, file, upload }) {
+  const lines = [`Grype listed ${count(findings, "finding")} in ${count(parts, "part")}.`];
+  if (!coverage) return lines;
+  const compares = `AppSec Watch compares ${coverage.compared} of the ${coverage.total} packages in this file.`;
+  if (coverage.compared * 2 < coverage.total) return [...lines, `${compares} Grype is the better check for this stack.`];
+  if (token) lines.push(`AppSec Watch can keep this file checked: uploaded, it is matched again each time new advisories arrive. With the person's yes: ${upload}`);
+  else lines.push(FREE_CHECK_SENTENCE.replace("<address>", address).replace("<the full file>", file));
+  return [...lines, compares];
+}
+
+function parseArgs(argv) {
+  const out = { json: false, docker: false, download: false, status: false, names: null, instance: null, file: null, out: null, positional: [] };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    const value = () => {
+      const next = argv[index + 1];
+      if (next === undefined || next.startsWith("--")) fail(USAGE);
+      index += 1;
+      return next;
+    };
+    if (arg === "--json") out.json = true;
+    else if (arg === "--docker") out.docker = true;
+    else if (arg === "--download") out.download = true;
+    else if (arg === "--status") out.status = true;
+    else if (arg === "--names") out.names = value();
+    else if (arg === "--instance") out.instance = value();
+    else if (arg === "--file") out.file = value();
+    else if (arg === "--out") out.out = value();
+    else if (arg.startsWith("-")) fail(USAGE);
+    else out.positional.push(arg);
+  }
+  if (out.names !== null && !["keep", "neutral"].includes(out.names)) fail(USAGE);
+  const repositoryForm = out.positional.length === 1 && out.instance && !out.file && !out.out && !(out.status && (out.docker || out.download || out.names !== null));
+  // The comparison's form: Grype installed, names kept, nothing offered or asked.
+  const fileForm = out.positional.length === 0 && out.file && out.out && !out.instance && !out.docker && !out.download && !out.status && out.names === null;
+  if (!repositoryForm && !fileForm) fail(USAGE);
+  return out;
+}
+
+function say(json, out, lines) {
+  if (json) console.log(JSON.stringify(redacted(out), null, 2));
+  else console.log(lines.map(plain).join("\n"));
+}
+
+async function main(argv) {
+  const args = parseArgs(argv);
+
+  // Which Grype: the installed one first; the container only when none is installed (design decision 18).
+  const version = grypeVersion();
+  const order = version === null ? null : compareVersions(version, ROUTES.grype_tested);
+  const docker = version === null && !args.file && dockerPresent();
+
+  // Before question 11: what choice 2 needs here, so the person decides knowing the download. Nothing runs or is written.
+  if (args.status) {
+    const { loadInstance } = await import("./session.mjs");
+    const root = path.resolve(args.positional[0]);
+    loadInstance(root, args.instance);
+    const older = version !== null && (order === null || order < 0);
+    const database = version !== null ? !older && localDatabase() : containerDatabase(path.join(root, ".deployed-stack-sbom", "grype-db"));
+    const note = choiceNote({ version, older, docker, database });
+    say(args.json, { grype: version, tested: ROUTES.grype_tested, docker, database, note }, [note === null ? "Grype is ready here, with its database: choice 2 needs no note." : `For choice 2: ${note}`]);
+    return;
+  }
+
+  // The last run's findings go first, before any stop: a refusal or a question must not leave them to pass for this run's.
+  let root = null;
+  let instance = null;
+  let record = null;
+  if (args.file) {
+    if (existsSync(path.resolve(args.out))) clearGrype(path.resolve(args.out));
+  } else {
+    const { loadInstance, recordName } = await import("./session.mjs");
+    root = path.resolve(args.positional[0]);
+    instance = loadInstance(root, args.instance);
+    record = recordName(instance);
+    // Only the skill's own folder, never through a link.
+    const last = ownFolder(root, ["grype", record]);
+    if (last) clearGrype(last);
+  }
+
+  if (version !== null && args.docker) fail("Grype is installed here: run without --docker. The container is only for a machine without Grype.");
+  if (version !== null && (order === null || order < 0)) fail(`Grype ${plain(version)} is older than the tested ${ROUTES.grype_tested}. ${INSTALL}`);
+  // The comparison's form never downloads the database: its script runs `grype db update` first, with the same settings.
+  if (version !== null && args.file && !localDatabase()) fail("Grype has no vulnerability database here. The comparison's script downloads it first (grype-compare.sh).");
+  if (version !== null && !args.file && !args.download && !localDatabase()) {
+    say(args.json, { ran: false, ask: "download", size: DATABASE_SIZE }, [
+      `Grype has no vulnerability database here yet. The first run downloads it into Grype's own cache: ${DATABASE_SIZE}.`,
+      "Later runs download a newer one when it is out.",
+      "",
+      "Ask the person. On their yes, run: node scripts/grype.mjs <repository> --instance <name> --download",
+    ]);
+    process.exitCode = 3;
+    return;
+  }
+  if (version === null && !docker) fail(`Grype is not installed here${args.file ? "" : ", and Docker does not answer"}. ${INSTALL}`);
+  const notes = order === 1 ? [`Grype ${version} is newer than the tested ${ROUTES.grype_tested}: it runs, and its output may differ.`] : [];
+
+  // The standard copy first: Grype reads its files.
+  let exportFolder;
+  let outFolder;
+  let fullFile;
+  if (args.file) {
+    exportFolder = path.resolve(args.out);
+    outFolder = exportFolder;
+    fullFile = args.file;
+  } else {
+    exportFolder = path.join(root, ".deployed-stack-sbom", "export", record);
+    outFolder = folderInside(root, ["grype", record]);
+    fullFile = path.join(root, ".deployed-stack-sbom", "out", `${record}.cdx.json`);
+  }
+  const exportArgs = args.file ? ["--file", args.file, "--out", args.out] : [root, "--instance", args.instance, ...(args.names ? ["--names", args.names] : [])];
+  const exported = spawnSync(process.execPath, [path.join(HERE, "export.mjs"), ...exportArgs, "--json"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  let index;
+  try {
+    index = JSON.parse(exported.stdout);
+  } catch {
+    index = null;
+  }
+  if (exported.status !== 0 || !index?.written) {
+    const why = index?.message ?? (`${exported.stdout}${exported.stderr}`.trim() || `export.mjs exited ${exported.status}`);
+    const lines = ["The standard copy was not written, so Grype did not run.", `  ${why}`];
+    if (index?.check) lines.push(`  Check: ${index.check}`);
+    for (const place of (index?.places ?? []).slice(0, 50)) lines.push(`  ${place.path}: ${place.kind}`);
+    say(args.json, { ran: false, export: index ?? { written: false, message: why } }, lines);
+    process.exitCode = exported.status === 2 ? 2 : 1;
+    return;
+  }
+  const units = index.units;
+  const database = docker ? folderInside(root, ["grype-db"]) : null;
+  const commands = units.filter((unit) => unit.file).map((unit) => {
+    const file = path.join(exportFolder, unit.file);
+    return { unit, command: docker ? dockerCommand(file, unit.distro, database) : localCommand(file, unit.distro) };
+  });
+
+  if (docker && !args.docker) {
+    const lines = [
+      "Grype is not installed here, but Docker is. The skill can run Grype once from its publisher's image,",
+      `named by digest: ${ROUTES.grype_image}`,
+      `Docker downloads the image (${IMAGE_SIZE}).`,
+      containerDatabase(database)
+        ? "Grype's vulnerability database is already in .deployed-stack-sbom/grype-db/; a newer one is downloaded when it is out."
+        : `Grype downloads its vulnerability database into .deployed-stack-sbom/grype-db/: ${DATABASE_SIZE}. It stays for the next run.`,
+      "Each run gets one part's file, read-only, and that database folder. It gets no Docker socket, no repository and",
+      "no credential, and runs as your own user. Nothing is installed; Docker keeps the image until you remove it",
+      // Pulled by digest, the image has no tag: it is removed by its digest.
+      `(docker image rm ${ROUTES.grype_image.replace(/:[^@]+@/, "@")}). The commands, one for each part:`,
+      ...commands.map(({ command }) => `  ${shown(command)}`),
+      "",
+      "Ask the person. On their yes, run: node scripts/grype.mjs <repository> --instance <name> --docker",
+    ];
+    say(args.json, { ran: false, ask: "docker", image: ROUTES.grype_image, commands: commands.map(({ command }) => shown(command)) }, lines);
+    process.exitCode = 3;
+    return;
+  }
+
+  // The last run's files go: a part removed since must leave none. The comparison's folder holds the export too, so only now.
+  const results = [];
+  const findings = [];
+  const env = docker ? process.env : cleanEnv();
+  for (const unit of units) {
+    if (!unit.file) {
+      results.push({ name: unit.name, skipped: unit.reason ?? "no file" });
+      continue;
+    }
+    const { command } = commands.find((entry) => entry.unit === unit);
+    const out = path.join(outFolder, `${path.basename(unit.file, ".cdx.json")}.grype.json`);
+    const ran = runTo(command, out, env);
+    if (!ran.ok) {
+      results.push({ name: unit.name, failed: ran.why, log: path.relative(root ?? process.cwd(), ran.log) });
+      continue;
+    }
+    let grype;
+    try {
+      grype = JSON.parse(readFileSync(out, "utf8"));
+    } catch {
+      results.push({ name: unit.name, failed: "Grype's output is not JSON" });
+      continue;
+    }
+    const found = findingsOf({ name: unit.name, ref: unit.ref }, grype);
+    findings.push(...found);
+    results.push({ name: unit.name, distro: unit.distro, ...countsOf(found) });
+  }
+  const text = `${JSON.stringify({ about: "Grype's findings on the standard copy, one per part, package, version and id (deployed-stack-sbom, scripts/grype.mjs). More sensitive than the inventory: it says what is vulnerable. It stays on this machine.", grype: version ?? `container ${ROUTES.grype_image}`, findings }, null, 1)}\n`;
+  if (root) writeInside(root, ["grype", record, "findings.json"], text);
+  else {
+    const temporary = path.join(outFolder, `.findings.json.${randomBytes(8).toString("hex")}.tmp`);
+    writeFileSync(temporary, text, { flag: "wx" });
+    renameSync(temporary, path.join(outFolder, "findings.json"));
+  }
+
+  const ran = results.filter((result) => result.findings !== undefined);
+  const totals = countsOf(findings);
+  const lines = [...notes, `Grype ${version ?? "(container)"} on the standard copy: ${plain(path.relative(process.cwd(), outFolder) || ".")}/`];
+  for (const result of results) {
+    const name = plain(redacted(result.name));
+    if (result.skipped) lines.push(`  - ${name}: no file (${plain(result.skipped)})`);
+    else if (result.failed) lines.push(`  - ${name}: Grype failed (${plain(result.failed)})${result.log ? `; its messages are in ${plain(result.log)}` : ""}`);
+    else lines.push(`  - ${name}: ${countLine(result)}`);
+  }
+  lines.push(`  Total: ${countLine(totals)}`);
+  if (!existsSync(path.join(outFolder, "findings.json"))) lines.push("  findings.json was not written.");
+  lines.push("", "The findings are in findings.json and each part's .grype.json (and .grype.log when Grype failed). They say what is vulnerable: open them only when the person asks.");
+  let offer = [];
+  // One offer, and only after Grype read at least one part.
+  if (root && ran.length > 0) {
+    const { DEFAULT_WATCH_URL, freeCheckAddress, watchAddress } = await import("./session.mjs");
+    const watch = watchAddress(process.env.APPSEC_WATCH_URL || DEFAULT_WATCH_URL) ?? DEFAULT_WATCH_URL;
+    let coverage = null;
+    try {
+      coverage = coverageOf(readFileSync(fullFile, "utf8"));
+    } catch {
+      coverage = null;
+    }
+    offer = offerLines({
+      findings: totals.findings,
+      parts: ran.length,
+      coverage,
+      token: findToken(watch).token !== "",
+      address: freeCheckAddress(watch),
+      file: path.relative(root, fullFile),
+      upload: `node scripts/upload.mjs <repository> --instance ${quote(instance.name)} --yes`,
+    });
+    lines.push("", ...offer);
+  }
+  if (version === null) lines.push("", "The database stays in .deployed-stack-sbom/grype-db/ for the next run. Delete the folder to remove it.");
+  else lines.push("", "Grype keeps its database in its own cache; the first run downloads it.");
+  say(args.json, { ran: true, grype: version ?? ROUTES.grype_image, folder: outFolder, units: results, totals, offer }, lines);
+  process.exitCode = results.some((result) => result.failed) ? 1 : 0;
+}
+
+/** Grype's own files in its folder, and no other. */
+function clearGrype(folder) {
+  for (const name of readdirSync(folder)) if (name.endsWith(".grype.json") || name.endsWith(".grype.log") || name === "findings.json") rmSync(path.join(folder, name), { force: true });
+}
+
+function countLine(counts) {
+  const severities = SEVERITIES.filter((severity) => counts.by_severity[severity] > 0).map((severity) => `${severity} ${counts.by_severity[severity]}`);
+  return `${count(counts.findings, "finding")}${severities.length > 0 ? ` (${severities.join(", ")})` : ""}, ${counts.with_fix} with a fix, ${counts.known_exploited} known exploited`;
+}
+
+// Run as a command; imported (by the tests), it only gives its functions.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main(process.argv.slice(2));

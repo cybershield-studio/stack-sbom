@@ -17,7 +17,7 @@ import { fail, fileName, plain } from "./cli.mjs";
 import { fileProblems, savedProblems } from "./stack.mjs";
 
 export { fail, fileName, onlyArgument, plain, redacted } from "./cli.mjs";
-export { DEFAULT_WATCH_URL, isWatchAddress, watchAddress } from "./stack.mjs";
+export { DEFAULT_WATCH_URL, freeCheckAddress, isWatchAddress, watchAddress } from "./stack.mjs";
 
 /** Runs one command of the approved list. */
 export function run(command, args, { input, timeout = 90_000, env } = {}) {

@@ -23,13 +23,19 @@
  *   as the person would answer question 6; a deploy script knows it.
  * - It uploads only when the person saved `stop_before_upload: false`
  *   (question 10). Otherwise the file is built and kept.
+ * - It writes the standard copy (`export.mjs`) after the check when the
+ *   person saved `standard_export: true` (question 11), before the privacy
+ *   check and the upload, so neither stop loses it. A failed export never
+ *   stops the run; the exit code says so. It never runs Grype (export
+ *   design decision 16).
  * - It never passes `--privacy-reviewed`, `--allow-missing` or
  *   `--without-lockfile`: each of those is the person's word, given in a run
  *   they watch. A file that needs one is kept, and the run says which.
  *
- * Exit: 0 every part collected, the file built, and uploaded when the saved
- * answers say so; 1 stopped, with the step and its reason, or a part not
- * collected (the rest still runs, and the file says why); 2 a usage error.
+ * Exit: 0 every part collected, the file built, the standard copy written
+ * and uploaded when the saved answers say so; 1 stopped, with the step and
+ * its reason, a part not collected (the rest still runs, and the file says
+ * why), or the standard copy not written; 2 a usage error.
  */
 
 import { spawnSync } from "node:child_process";
@@ -39,6 +45,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { fail, onlyArgument, instanceHash, instanceList, instanceNames, listSaved, loadInstance, plain, recordName } from "./session.mjs";
 import { FOLDER, takeLock, writeInside } from "./files.mjs";
+import { clearExport } from "./export.mjs";
 
 const USAGE = "Usage: node scripts/repeat.mjs <repository> --instance <name> [--approved <hash>] [--commit <unit>=<commit>]... [--json]\n       node scripts/repeat.mjs <repository> --all [--approved <hash>] [--json]";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -135,6 +142,9 @@ function main(argv) {
     return finish(1, "Stopped: the command list is not the one approved, or it changed with a new version of the skill. Run the skill with the person: they read the new list and approve it (scripts/probe.mjs --dry-run).");
   }
 
+  // The last standard copy goes before anything runs: a run that stops before its own export must not leave one that passes for this build's.
+  if (instance.standard_export === true) clearExport(root, recordName(instance));
+
   if (commits.length > 0) {
     const units = instance.units.map((unit) => {
       const given = commits.find((entry) => entry.unit === unit.name);
@@ -172,17 +182,25 @@ function main(argv) {
   if (check.status !== 0) return finish(1, `Stopped: the check refuses the file.\n${check.output}`);
   steps.push({ step: "check", result: "accepted" });
 
+  let exportFailed = false;
+  if (instance.standard_export === true) {
+    const exported = step("export.mjs", [root, ...at]);
+    exportFailed = exported.status !== 0;
+    steps.push({ step: "export", result: exportFailed ? `not written. ${exported.output.split("\n")[0]}` : "the standard copy was written" });
+  }
+
   const privacy = step("privacy.mjs", [file]);
   if (privacy.status !== 0) return finish(1, `Stopped: the privacy check found something. Nothing was sent. Run the skill with the person, so they look at each place.\n${privacy.output}`);
   steps.push({ step: "privacy", result: "nothing found" });
 
   // A part not collected is in the file as not collected; the run says so in its exit code too (Codex, K8 round 1).
   const partial = collect.status !== 0;
-  const note = partial ? "\nA part was not collected: see the collect step; run the skill with the person to fix it." : "";
-  if (instance.stop_before_upload !== false) return finish(partial ? 1 : 0, `Kept, not uploaded: the saved answers ask before each upload (stop_before_upload). The file: ${path.relative(root, file)}${note}`);
+  const note = `${partial ? "\nA part was not collected: see the collect step; run the skill with the person to fix it." : ""}${exportFailed ? "\nThe standard copy was not written: see the export step; run scripts/export.mjs with the person." : ""}`;
+  const failed = partial || exportFailed;
+  if (instance.stop_before_upload !== false) return finish(failed ? 1 : 0, `Kept, not uploaded: the saved answers ask before each upload (stop_before_upload). The file: ${path.relative(root, file)}${note}`);
   const upload = step("upload.mjs", [root, ...at]);
   steps.push({ step: "upload", result: upload.status === 0 ? "accepted" : "not sent, or refused" });
-  return finish(upload.status === 0 && !partial ? 0 : 1, `${upload.output}${note}`);
+  return finish(upload.status === 0 && !failed ? 0 : 1, `${upload.output}${note}`);
 }
 
 main(process.argv.slice(2));

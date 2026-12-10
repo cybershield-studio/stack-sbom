@@ -88,7 +88,7 @@ function readStack(file) {
 }
 
 /** The instance fields a draft may leave out to keep the saved answer; a unit's, by unit name. An explicit null clears one. */
-const INSTANCE_FIELDS = ["address", "environment", "environment_asked", "data_kinds", "data_kinds_asked", "data_kinds_in_file", "asset", "stop_before_upload"];
+const INSTANCE_FIELDS = ["address", "environment", "environment_asked", "data_kinds", "data_kinds_asked", "data_kinds_in_file", "asset", "stop_before_upload", "standard_export"];
 const UNIT_FIELDS = ["where", "exposure", "image_source", "approved_commands", "compose_project", "folder", "dockerfile", "commit", "lockfile", "dev_shipped", "detected"];
 
 /**
@@ -169,6 +169,8 @@ function merge(stack, instance) {
     data_kinds_in_file: instance.data_kinds_in_file ?? null,
     asset: instance.asset ?? null,
     stop_before_upload: instance.stop_before_upload ?? true,
+    // Question 11: true when the person chose Grype or the files (export design §2).
+    standard_export: instance.standard_export ?? false,
     units,
   };
   // The file's own `not_mine` is kept: a save of one app instance never forgets what the person said is not theirs.
@@ -189,6 +191,7 @@ function describe(instance) {
   lines.push(`  Data kinds: ${kinds ?? (instance.data_kinds_asked ? "not given" : "not asked")}${kinds ? inFile : ""}`);
   lines.push(`  Asset: ${instance.asset ? (instance.asset.new ? `new, "${plain(instance.asset.label)}"` : `update ${plain(instance.asset.id)}${instance.asset.watch_url ? ` at ${plain(instance.asset.watch_url)}` : ", address not saved"}`) : "not asked"}`);
   lines.push(`  Stop before upload: ${instance.stop_before_upload ? "yes" : "no"}`);
+  lines.push(`  Standard copy after each build: ${instance.standard_export === true ? "yes" : "no"}`);
   for (const unit of instance.units) {
     const where = unit.where ? (unit.where.here ? "this machine" : unit.where.ssh_alias ? `ssh ${unit.where.ssh_alias}` : unit.where.ssh_host ? `ssh ${unit.where.ssh_host}` : unit.where.host ? `on ${unit.where.host}` : unit.where.aws_ecs ? ecsWhere(unit.where.aws_ecs) : unit.where.platform) : "where not asked";
     const facts = [unit.kind, where, `exposure ${unit.exposure ?? "not asked"}`];

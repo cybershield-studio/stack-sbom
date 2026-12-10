@@ -16,6 +16,9 @@ export const isObject = (value) => typeof value === "object" && value !== null &
 /** Where AppSec Watch is when `APPSEC_WATCH_URL` is not set. */
 export const DEFAULT_WATCH_URL = "https://cybershieldstudio.com";
 
+/** The free SBOM check of an AppSec Watch: it reads a file once, in the browser, and keeps nothing (export design §5a.1, decision 14). */
+export const freeCheckAddress = (watch) => `${watch}/appsec/tools/sbom-check`;
+
 /**
  * An AppSec Watch address as one text, so that two spellings of one address
  * compare equal: https (http on this machine only, for a test), no user, no
@@ -72,7 +75,7 @@ const SSH_HOST = /^(?:[a-z_][a-z0-9_.-]{0,31}@)?[A-Za-z0-9][A-Za-z0-9_-]{0,62}(?
  */
 export const KEYS = {
   draft: ["instance"],
-  instance: ["name", "bom_ref", "address", "environment", "environment_asked", "data_kinds", "data_kinds_asked", "data_kinds_in_file", "asset", "stop_before_upload", "units"],
+  instance: ["name", "bom_ref", "address", "environment", "environment_asked", "data_kinds", "data_kinds_asked", "data_kinds_in_file", "asset", "stop_before_upload", "standard_export", "units"],
   data_kind: ["kind", "where"],
   unit: ["name", "kind", "bom_ref", "where", "exposure", "image_source", "approved_commands", "compose_project", "folder", "dockerfile", "commit", "lockfile", "dev_shipped", "detected"],
 };
@@ -162,7 +165,7 @@ export function validate(draft) {
       || (typeof asset.id === "string" && asset.id.trim() !== "" && (asset.watch_url === undefined || isWatchAddress(asset.watch_url)))),
       "instance.asset must be { \"new\": true, \"label\": <one line of 1 to 60 characters> } or { \"id\": …, \"watch_url\": <the AppSec Watch address, https, no trailing slash> }, or null");
   }
-  for (const flag of ["environment_asked", "data_kinds_asked", "stop_before_upload"]) {
+  for (const flag of ["environment_asked", "data_kinds_asked", "stop_before_upload", "standard_export"]) {
     if (instance[flag] !== undefined) need(typeof instance[flag] === "boolean", `instance.${flag} must be true or false`);
   }
   if (instance.data_kinds_in_file !== undefined) need(instance.data_kinds_in_file === null || typeof instance.data_kinds_in_file === "boolean", "instance.data_kinds_in_file must be true, false, or null when not asked");

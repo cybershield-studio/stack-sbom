@@ -65,7 +65,9 @@ smaller, so the counts are the same.
 
 The scripts send no inventory and no telemetry anywhere, and the skill
 installs nothing. To collect containers, Syft reads each image from its
-registry; that is the only download.
+registry. When the person picks Grype after the build, Grype downloads its
+vulnerability database (about 220 MB, 3.5 GB on disk once unpacked), and,
+in Docker, its image (about 90 MB). Nothing else is downloaded.
 
 **Collect the hosts and containers, and make the file.** With the same
 approval, the skill lists each host's own packages from its package database
@@ -93,8 +95,20 @@ kept in your system's secret store, for that AppSec Watch address only, and
 only the upload script reads it. `APPSEC_WATCH_TOKEN` in the environment
 works too, and is read first. It does not
 send a file with privacy hits you have not looked at, or one that lost the
-packages of a part the last upload had, unless you say so. Without a token,
-you keep the file: it is plain CycloneDX, for any tool that reads it.
+packages of a part the last upload had, unless you say so.
+
+**Or check it another way.** When the file is ready, the skill asks
+whether you want it checked: by AppSec Watch (uploaded with a token, or
+once in your browser with its free check, which keeps nothing), here by
+Grype, or not at all. Grype runs here and sends nothing of yours: it
+downloads its vulnerability database (about 220 MB, 3.5 GB on disk once
+unpacked) and matches locally. The skill says so before you choose, when
+the database is not here yet, and asks before the download. Without Grype but with Docker, the skill offers to run
+Grype once from its publisher's image, pinned by digest, after you say yes.
+For Grype or any other tool it writes a standard
+copy: one plain CycloneDX file for each part, with no `cybershield:*`
+property and no private value (`scripts/export.mjs`). The package list in
+it is still sensitive; the skill never sends it anywhere.
 
 An application on a platform (Vercel, Netlify and the like) is read from its
 npm or pnpm lockfile at the commit the platform serves, and an image that
@@ -132,7 +146,8 @@ approved, and asks nothing. It uploads only when you saved "do not ask
 before each upload" (`stop_before_upload: false`), with
 `APPSEC_WATCH_TOKEN` set where the deploy runs (or the token in the
 secret store, when the deploy runs on your own machine): make that token
-"Upload only". It stops, and keeps the file, when the list changed with a new
+"Upload only". When you chose Grype or the files, it also writes the
+standard copy; it never runs Grype. It stops, and keeps the file, when the list changed with a new
 version of the skill, when the privacy check finds something, or when a
 part the last upload held has no packages now: each of those needs you. It
 never fails the deploy. For an application on a platform, add
@@ -147,7 +162,9 @@ Node.js 24 or later. The scripts use Node's standard library only. To
 collect containers: [Syft](https://github.com/anchore/syft) 1.55.0 or newer
 on your machine, ssh to each host with your own configuration, and a login
 to each private registry the images come from. For the layer facts of an
-image you build: Docker with buildx on your machine (optional).
+image you build: Docker with buildx on your machine (optional). To check
+the file here with Grype: [Grype](https://github.com/anchore/grype) 0.121.3
+or newer, or Docker (optional).
 
 ## Install
 
@@ -183,6 +200,9 @@ node scripts/gap-report.mjs <repository> --instance <name>
 node scripts/collect.mjs <repository> --instance <name> --approved <hash>
 node scripts/build.mjs <repository> --instance <name>
 node scripts/upload.mjs <repository> --instance <name> --yes
+node scripts/export.mjs <repository> --instance <name>   # the standard copy, for other tools
+node scripts/grype.mjs <repository> --instance <name> --status   # what Grype needs here; runs nothing
+node scripts/grype.mjs <repository> --instance <name>    # Grype on the standard copy, here
 node scripts/check.mjs <file>            # would AppSec Watch accept it?
 node scripts/privacy.mjs <file>          # does it carry private data?
 node scripts/privacy.mjs <file> --write-minimised <new-file>
@@ -199,7 +219,9 @@ Each script takes `--json` for output another script can read.
 | `collect.mjs` | every host and container collected | a host or a container not collected | usage error, list not approved, or no current probe |
 | `build.mjs` | written | nothing collected: no file, offer the gap report | usage error, or no current collection |
 | `upload.mjs` | accepted | not sent (no token, privacy hits, a part lost) or refused | usage error, or no current file |
-| `repeat.mjs` | built, and uploaded when the saved answers say so | stopped: the list changed, or a step stopped | usage error |
+| `export.mjs` | written and checked | a check refused it: nothing written | usage or read error |
+| `grype.mjs` | every part read | Grype failed on a part, or the export refused | usage error, Grype too old, or neither Grype nor Docker; 3: ask first, before the database download (`--download`) or before Docker (`--docker`) |
+| `repeat.mjs` | built, and the standard copy written and the file uploaded when the saved answers say so | stopped: the list changed, or a step stopped; or the standard copy not written | usage error |
 | `check.mjs` | accepted | refused | usage or read error |
 | `privacy.mjs` | nothing found | something found | usage or read error |
 
@@ -221,6 +243,8 @@ Each script takes `--json` for output another script can read.
 | `scripts/layers.mjs` | Which layers of an image you build are its base's, and which layer added each package |
 | `scripts/build.mjs` | Makes the SBOM file from what was collected |
 | `scripts/upload.mjs` | Uploads it to AppSec Watch, with your token and your yes |
+| `scripts/export.mjs` | The standard copy: one plain CycloneDX file for each part, for Grype or another tool |
+| `scripts/grype.mjs`, `assets/grype-config.yaml` | Grype on the standard copy, with none of your Grype settings; from its pinned image when Grype is not installed and Docker is |
 | `scripts/repeat.mjs` | Every step again, from your saved answers: the repeat after a deploy |
 | `assets/deploy-hook.sh`, `assets/github-action.yml` | The repeat, for the end of your deploy script, and for a GitHub Actions workflow |
 | `scripts/session.mjs`, `files.mjs`, `dockerfile.mjs` | What the scripts share: the approval and the ssh run, the writer, the Dockerfile reader |

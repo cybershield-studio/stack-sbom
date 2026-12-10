@@ -49,26 +49,33 @@ import { answersKey, partsKey, writeInside } from "./files.mjs";
 import { findPrivate } from "./private-values.mjs";
 import { readAssetInventory } from "./reader.mjs";
 import { findToken, storeCommand } from "./token.mjs";
-import { DEFAULT_WATCH_URL, fail, loadInstance, onlyArgument, plain, recordName, redacted, instanceHash, isWatchAddress, watchAddress } from "./session.mjs";
+import { DEFAULT_WATCH_URL, fail, freeCheckAddress, loadInstance, onlyArgument, plain, recordName, redacted, instanceHash, isWatchAddress, watchAddress } from "./session.mjs";
 
 const USAGE = "Usage: node scripts/upload.mjs <repository> --instance <name> --yes [--privacy-reviewed] [--allow-missing] [--use-saved-asset] [--json]";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** The server scans in the request, for up to 300 seconds (AppSec Watch design §20.5). */
 const TIMEOUT_MS = 330_000;
 
-/** What the person can do with the file when it is not sent (design §5.12), and how to store a token for this address (K18). */
-function withoutToken(watch) {
+/**
+ * What the person can do with the file when it is not sent (design §5.12;
+ * export design §5a.1): the free check first, then a token for this address
+ * (K18), then the standard copy for another tool. Reached only after the
+ * privacy check passed or the person looked at each place.
+ */
+function withoutToken(watch, file, name) {
   const store = storeCommand(watch);
   return [
-    "Nothing was sent: no upload token was found. The file is yours to keep. Next steps:",
-    "  1. Keep the file. It is plain CycloneDX.",
-    "  2. Use it with another tool: Grype, Trivy and Dependency-Track read CycloneDX and ignore the cybershield:* properties.",
-    "  3. Upload it to AppSec Watch, in the console; or make an \"Upload only\" token under API access in AppSec Watch Settings and store it once.",
+    "Nothing was sent: no upload token was found. The file is yours. What you can do:",
+    `  1. Check it once, free, with no account: open ${freeCheckAddress(watch)} in your browser and choose ${plain(file)}.`,
+    "     The page reads the file once and keeps nothing.",
+    "  2. Upload it to AppSec Watch: make an \"Upload only\" token under API access in AppSec Watch Settings and store it once.",
     ...(store
       ? ["     In your own terminal, not in this chat, run this line, and paste the token at its prompt (what you type is hidden):",
         `       ${store}`,
         "     Then upload again. Where the upload runs without you (a deploy, CI), set APPSEC_WATCH_TOKEN there instead."]
       : ["     Set APPSEC_WATCH_TOKEN in the shell that runs the upload (not in this chat), then upload again."]),
+    "  3. Use it with another tool, such as Grype or Dependency-Track: make the standard copy, one plain CycloneDX file for each part,",
+    `     with no cybershield:* property and no private value: node scripts/export.mjs <repository> --instance ${plain(name)}`,
   ].join("\n");
 }
 
@@ -242,7 +249,7 @@ async function main(argv) {
   // and a check that stops the upload, such as an asset saved at another address, says what is wrong (Codex, K18 round 2).
   ({ token, source: tokenSource } = findToken(watch));
   if (!token) {
-    say({ sent: false, reason: "no token", file: path.relative(root, file), store_command: storeCommand(watch) }, `${withoutToken(watch)}\n\nThe file: ${plain(path.relative(root, file))}`);
+    say({ sent: false, reason: "no token", file: path.relative(root, file), free_check: freeCheckAddress(watch), store_command: storeCommand(watch) }, withoutToken(watch, path.relative(root, file), instance.name));
     process.exitCode = 1;
     return;
   }

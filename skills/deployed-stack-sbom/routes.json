@@ -1,6 +1,8 @@
 {
   "about": "The support matrix (skill design §5.15). One row for each kind of part someone runs: the route that collects it, and the probes the route needs, each with what its answers mean. scripts/capability.mjs reads this file; the rules are not written anywhere else. A row is added only for a kind someone runs, never for a guess. Each probe's \"no\" carries a code for cybershield:not_collected (guide §4.4): no_access when the person can fix it with access or a setting they control, no_route when the skill has no way to read this kind yet. Each row names the cybershield:evidence of what it collects. A row's at_collection names a check that runs only when collecting; the plan names it, so supported never hides it. A probe marked detailed takes its reason from the probe's own answer, in the route's words. A row's needs says, in the person's words, the access the route needs: scripts/detect.mjs shows it beside each deployment candidate.",
   "syft_tested": "1.55.0",
+  "grype_tested": "0.121.3",
+  "grype_image": "anchore/grype:v0.121.3@sha256:13113eeceab017260370cf540e1d25442c59665fd07d1b09b66d63bb0c282887",
   "rows": [
     {
       "id": "host-over-ssh",

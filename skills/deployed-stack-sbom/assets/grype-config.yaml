@@ -1,0 +1,3 @@
+# deployed-stack-sbom: scripts/grype.mjs gives Grype this file as its only
+# configuration, so a .grype.yaml of yours (in a folder or in your home)
+# cannot change what Grype reports in the skill's run. It sets nothing.

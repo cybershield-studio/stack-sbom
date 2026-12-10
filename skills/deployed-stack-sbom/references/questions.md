@@ -130,6 +130,30 @@ A list with another hash is a new list: ask again.
 | 9 | A new asset in AppSec Watch, or an update of an existing one? Asked on the first run only. The person may say they do not know yet. For a new asset, propose the label `<repository name>-<environment>`, all lower case, for example `cybershieldstudio-staging` (owner, 2026-11-29); when the environment is `other` or skipped, propose `<repository name>-<app instance name>`, lower case. A label is one line of at most 60 characters, as AppSec Watch keeps it. | new, with a label; or an update, with the asset id and the AppSec Watch address it is at: https://cybershieldstudio.com, unless the person tests against another AppSec Watch (`APPSEC_WATCH_URL`, a setting for tests only; never ask a person to set it) | `instance.asset`: `{ "new": true, "label": "<label>" }` or `{ "id": "<asset id>", "watch_url": "<address>" }`, the address as `https://host`, no trailing slash |
 | 10 | Stop and ask before each upload? Default yes. Ask only when the person wants uploads without a question, such as from a deploy script. | yes or no | `instance.stop_before_upload` |
 
+## After the build
+
+Question 11 is asked when the file is ready, after its check and its
+privacy check are shown (`SKILL.md` step 12). Ask it in these words:
+
+> The file is ready. Do you want it checked for known vulnerabilities?
+> 1. With AppSec Watch (recommended). With an account: it is uploaded,
+>    matched again each time new advisories arrive, and the matches become
+>    a short list of remediation actions for each part of your stack. Without one: a free
+>    one-time check in your browser; nothing is kept.
+> 2. Here, with Grype. Nothing leaves this machine. It lists every known
+>    vulnerability for each part.
+> 3. Neither. Show me the files.
+
+Before asking, run `node scripts/grype.mjs <repository> --instance <name>
+--status`. When it prints a note (the text after `For choice 2:`), add
+the note under choice 2, word for word: it says what Grype would download here (its database, about 220 MB
+and 3.5 GB on disk, and its image when Grype runs in Docker), so the
+person chooses knowing the size.
+
+| # | Ask | Values | In the draft |
+|---|---|---|---|
+| 11 | The question above. Asked after each build, unless the person saved `stop_before_upload: false` (then the file is uploaded, as choice 1). | 1, 2 or 3 | `instance.standard_export`: `false` for 1, `true` for 2 and 3. With `true`, the repeat after a deploy also writes the standard copy |
+
 ## Saving
 
 Write the answers as a draft, then save it:

@@ -159,14 +159,32 @@ function wordSecret(value) {
 /** The kinds of private value a string holds, each once, in PATTERNS order; empty when none. */
 export function privateKinds(value) {
   const kinds = [];
-  for (const { kind, pattern, test } of PATTERNS) {
-    if (!kinds.includes(kind) && (test ? test(value) : pattern.test(value))) kinds.push(kind);
+  for (const form of forms(value)) {
+    for (const { kind, pattern, test } of PATTERNS) {
+      if (!kinds.includes(kind) && (test ? test(form) : pattern.test(form))) kinds.push(kind);
+    }
   }
   return kinds;
 }
 
 /** Whether a string holds anything PATTERNS looks for. */
-export const looksPrivate = (value) => PATTERNS.some(({ pattern, test }) => (test ? test(value) : pattern.test(value)));
+export const looksPrivate = (value) => forms(value).some((form) => PATTERNS.some(({ pattern, test }) => (test ? test(form) : pattern.test(form))));
+
+/**
+ * A value, and its percent-decoded form when it has one: a purl may write
+ * `git%2Ecorp%2Einternal` for `git.corp.internal`, and the reader decodes it
+ * (Codex, export X round 5). A malformed sequence is decoded where it can be.
+ */
+function forms(value) {
+  if (typeof value !== "string" || !value.includes("%")) return [value];
+  let decoded;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    decoded = value.replace(/%([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+  }
+  return decoded === value ? [value] : [value, decoded];
+}
 
 /**
  * `.name` for a plain key, else `[#n]`, the key's position in its object: a

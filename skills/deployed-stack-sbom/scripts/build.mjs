@@ -34,7 +34,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import { originLayer, splitLayers, stepText } from "./layers.mjs";
+import { clipStep, originLayer, splitLayers, stepLine } from "./layers.mjs";
 import { osComponent, purlOf } from "./host-packages.mjs";
 import { answersKey, partsKey, writeInside } from "./files.mjs";
 import { privateKinds } from "./private-values.mjs";
@@ -133,8 +133,9 @@ function layerFacts(layers, dockerfile, folder) {
   const properties = split.base.map((id) => prop("base_layer", id));
   let hidden = 0;
   for (const layer of split.own) {
-    const step = stepText(layer.created_by);
-    const shown = step && privateKinds(step).length === 0 ? step : null;
+    // The whole step is checked for private values, then clipped: a value cut in half would pass the check.
+    const step = stepLine(layer.created_by);
+    const shown = step && privateKinds(step).length === 0 ? clipStep(step) : null;
     if (step && !shown) hidden += 1;
     properties.push(prop("own_layer", shown ? `${layer.id} ${shown}` : layer.id));
   }

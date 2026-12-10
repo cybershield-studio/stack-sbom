@@ -33,8 +33,10 @@ folder, with Node.js 24 or later. Give each script the paths it needs:
 Follow these rules for the whole run.
 
 1. Read only. Do not change, move or delete the person's files. Write only
-   inside `<repository>/.deployed-stack-sbom/`. Install nothing. The only
-   download is Syft's read of each image, inside `scripts/collect.mjs`.
+   inside `<repository>/.deployed-stack-sbom/`. Install nothing. The
+   downloads are Syft's read of each image, inside `scripts/collect.mjs`,
+   and, when the person picks Grype, Grype's database and, after their yes,
+   Grype's pinned image, inside `scripts/grype.mjs`.
    Never run an AWS command yourself: the scripts run the approved calls.
 2. Do not open an SBOM file, a `.env` file or a secret store yourself unless
    the person asks you to. Read the scripts' summaries.
@@ -168,21 +170,47 @@ Use this when the person asks for an SBOM of their deployed stack.
     `scripts/check.mjs` and `scripts/privacy.mjs` on the file it writes, as
     in "Check a file" below. Show both summaries and the file's path. When it
     says a saved lockfile was not added, add `--without-lockfile` only on the person's word.
-12. Ask: upload, or keep the file? Skip the question only when the person
-    saved `stop_before_upload: false`.
-13. On a yes (or with that saved setting), run
+12. Run `node scripts/grype.mjs <repository> --instance <name> --status`
+    (it runs and writes nothing). Then ask question 11 in
+    `references/questions.md`, in its words: checked by AppSec Watch, here
+    by Grype, or neither. When the status printed a note (the text after
+    `For choice 2:`), add it under choice 2, word for word: it gives the
+    download Grype needs here.
+    Skip the question only when the person saved `stop_before_upload:
+    false`: then go to step 13. Save the answer as `standard_export` (step
+    6's draft, every unit listed).
+    - Choice 1: step 13.
+    - Choice 2, Grype: run `node scripts/grype.mjs <repository> --instance
+      <name>`, with `--download` when the note named the database download
+      (the person chose 2 knowing it), and show its output as it is: the
+      counts and one offer. Do not open its findings files unless the
+      person asks: they say what is vulnerable. Exit 3: it asks before a
+      download, or before Docker when Grype is not installed. Show what it
+      prints and ask; only on a yes, run it again with the flag it names.
+      Exit 2 with install lines: show them; install nothing.
+    - Choice 3, the files: run `node scripts/export.mjs <repository>
+      --instance <name>`. Show the folder, each part's package count, the
+      command for the tool the person names (Grype's is printed; another
+      tool reads the files as they are), and the three sentences it prints
+      at the end, word for word, every time.
+    - Choice 2 or 3: the export (which `grype.mjs` runs first) exits 1
+      when a part's name looks private. Say so, and on the person's yes run
+      the same command again with `--names neutral`. It never sends the
+      files anywhere, and neither do you.
+13. On choice 1 (or with that saved setting), run
     `node scripts/upload.mjs <repository> --instance <name>`, with `--yes`
     after the person's yes. Do not ask for a token or an address first: the
     script finds the token itself, in `APPSEC_WATCH_TOKEN` or in the
     system's secret store (the macOS Keychain, or the Secret Service on
     Linux), and sends to AppSec Watch at https://cybershieldstudio.com.
-    - "No upload token was found": show the person the store line it
-      prints. They make an "Upload only" token under API access in AppSec
-      Watch Settings, run that line in their own terminal, and paste the
-      token at its hidden prompt. Never in this chat, and never through
-      the `!` prefix: only a terminal of their own keeps the token out of
-      the conversation. It is stored once, for every later upload. Then
-      run the upload again.
+    - "No upload token was found": show what it prints, in its order.
+      First, the free check: its address and the file to choose there.
+      Second, the token: they make an "Upload only" token under API
+      access in AppSec Watch Settings, run the store line in their own
+      terminal, and paste the token at its hidden prompt. Never in this
+      chat, and never through the `!` prefix: only a terminal of their own
+      keeps the token out of the conversation. It is stored once, for every
+      later upload. Then run the upload again. Third, the standard copy.
     - Never read the secret store yourself (`security
       find-generic-password`, `secret-tool lookup`): only the script does.
     - It refuses to send a file with privacy hits until the person has
@@ -195,7 +223,9 @@ Use this when the person asks for an SBOM of their deployed stack.
       belongs to its address: when the script says the address differs,
       ask the person which one they mean.
 
-Do not write a collector or run a scanner for the person, even when asked.
+Do not write a collector for the person, even when asked. The one scanner
+the skill runs is Grype, through `scripts/grype.mjs`, when the person
+picks it.
 
 ## Repeat after a deploy
 

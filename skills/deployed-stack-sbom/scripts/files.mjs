@@ -20,8 +20,10 @@ export const FOLDER = ".deployed-stack-sbom";
  * What a person must not commit (design §5.5: `stack.json` may be committed,
  * and a team shares it). The probe and collection records and the built file
  * name hosts, images and registries; the gap report is the person's to send.
+ * The standard copy lists every package, Grype's findings say which are
+ * vulnerable, and Grype's database is large (export design §5a.2).
  */
-const IGNORED = ["probes/", "parts/", "out/", "uploads/", "gap-report.txt", "*.draft.json", ".*.tmp", "*.lock"];
+export const IGNORED = ["probes/", "parts/", "out/", "uploads/", "export/", "grype/", "grype-db/", "gap-report.txt", "*.draft.json", ".*.tmp", "*.lock"];
 
 /**
  * The folder `<root>/.deployed-stack-sbom/<...folders>`, made when missing,
@@ -189,10 +191,11 @@ export function partsKey(instance) {
  * upload and the approval do not change the file, and the upload itself
  * saves the asset's id, so they are left out (Codex, K5 round 7). So is a
  * unit's link to a detected unit: it changes no answer the file holds
- * (Codex, K14 round 5).
+ * (Codex, K14 round 5). So is the standard copy's answer: it is saved after
+ * the build, and the upload must still take that build (export design §6).
  */
 export function answersKey(instance) {
-  const { asset: _asset, stop_before_upload: _stop, ...rest } = instance ?? {};
+  const { asset: _asset, stop_before_upload: _stop, standard_export: _export, ...rest } = instance ?? {};
   const units = Array.isArray(rest.units) ? rest.units.map((unit) => (unit && typeof unit === "object" ? (({ approved_commands: _approved, detected: _detected, ...other }) => other)(unit) : unit)) : rest.units;
   return createHash("sha256").update(JSON.stringify({ ...rest, units })).digest("hex");
 }

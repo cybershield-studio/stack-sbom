@@ -24,12 +24,27 @@ export function historyKeyword(createdBy) {
   return text ? text.split(/\s+/, 1)[0].toUpperCase() : "";
 }
 
-/** The instruction as a person reads it: no BuildKit marker, no shell prefix, one line; null when longer than the page shows. */
-export function stepText(createdBy) {
+/** The instruction as a person reads it, whole: no BuildKit marker, no shell prefix, one line; null when empty. */
+export function stepLine(createdBy) {
   let text = createdBy.trim().replace(NOP, "").replace(/\s+# buildkit$/, "");
   text = text.replace(/^RUN (?:\|\d+ (?:\S+=\S* )*)?\/bin\/sh -c /, "RUN ").replace(LEGACY_RUN, "RUN ");
   text = text.split(/\s+/).filter(Boolean).join(" ");
-  return text.length > 0 && text.length <= STEP_CHARS ? text : null;
+  return text.length > 0 ? text : null;
+}
+
+/**
+ * The step as the page shows it: a longer one is clipped, not dropped, so the
+ * card still names the step (a RUN that downloads and checks a release runs
+ * past the limit). Check a step for private values whole, before the clip.
+ */
+export function clipStep(line) {
+  return line.length > STEP_CHARS ? `${line.slice(0, STEP_CHARS - 1)}…` : line;
+}
+
+/** `stepLine`, clipped. */
+export function stepText(createdBy) {
+  const line = stepLine(createdBy);
+  return line === null ? null : clipStep(line);
 }
 
 /**

@@ -59,6 +59,29 @@ says a hit is a false alarm, that is their decision.
 Read the file before you upload it. The check helps; it does not replace
 your own look.
 
+## The standard copy
+
+`scripts/export.mjs` writes one plain CycloneDX file for each part, for
+Grype or another tool (export design §3). It is made from a list of the
+fields it may write, not by removing what is known to be private:
+
+- No `cybershield:*` or `syft:*` property: no exposure, start command,
+  image reference, layer, host fact or file path.
+- Not the app instance's name or address, the package graph, or Syft's
+  `file` entries.
+- A package URL keeps only `arch`, `distro`, `upstream` and `epoch`; a
+  license keeps only its id, name or expression.
+- A package whose name or details the privacy check flags is left out; its
+  path in the full file is listed in the export's `index.json`.
+- The privacy check must find nothing in the files, and AppSec Watch's
+  reader must find the same packages in them as in the full file. If not,
+  nothing is written.
+
+What it cannot remove: the list of every package and version you run. That
+list is what a tool needs, and it is still sensitive. Send the files only
+to a tool you run or trust. `index.json` names each file's part in the full
+file; it stays on your machine.
+
 ## The smaller copy
 
 `--write-minimised <new-file>` writes a copy without the parts AppSec Watch
