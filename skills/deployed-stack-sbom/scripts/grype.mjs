@@ -67,6 +67,7 @@ import { fail, plain, redacted } from "./cli.mjs";
 import { folderInside, takeLockIn, writeInside } from "./files.mjs";
 import { ownFolder } from "./export.mjs";
 import { findToken } from "./token.mjs";
+import { reportHtml } from "./grype-report.mjs";
 
 const USAGE = [
   "Usage: node scripts/grype.mjs <repository> --instance <name> --status [--json]",
@@ -403,6 +404,31 @@ export function offerLines({ findings, parts, coverage, token, address, file, up
   return [...lines, compares];
 }
 
+/**
+ * The offer on the page (design §5a.5): the same facts as offerLines, said
+ * to the person, never as a command. The page sells AppSec Watch only where
+ * the terminal does: not when AppSec Watch compares less than half of the
+ * packages.
+ */
+export function pageOffer({ findings, coverage, token, address, file }) {
+  if (!coverage) return { title: null, lines: [] };
+  const compares = `AppSec Watch compares ${coverage.compared} of the ${coverage.total} packages in this file.`;
+  if (coverage.compared * 2 < coverage.total) return { title: null, lines: [`${compares} Grype is the better check for this stack.`] };
+  // Question 11's words: the ongoing match is the account's, never the free check's (Codex, report round 1).
+  const lines = token
+    ? ["With AppSec Watch, the matches become a short list of remediation actions for each part of your stack, and the file is matched again each time new advisories arrive.", 'To upload it, tell your agent: "upload it".']
+    : ["With an AppSec Watch account, the matches become a short list of remediation actions for each part of your stack, and the file is matched again each time new advisories arrive. Without one:", FREE_CHECK_SENTENCE.replace("<address>", address).replace("<the full file>", file)];
+  return { title: `${count(findings, "finding")}. Where do you start?`, lines: [...lines, compares] };
+}
+
+/**
+ * The page, with every value the terminal hides hidden the same way
+ * (redacted): the person may share it, and the agent opens it.
+ */
+export function pageOf({ instance, grype, database, ranAt, results, findings, offer }) {
+  return reportHtml({ instance: redacted(instance), grype, database, ranAt, results: redacted(results), findings: redacted(findings), offer });
+}
+
 function parseArgs(argv) {
   const out = { json: false, docker: false, download: false, status: false, names: null, instance: null, file: null, out: null, positional: [] };
   for (let index = 0; index < argv.length; index += 1) {
@@ -551,6 +577,7 @@ async function main(argv) {
   // The last run's files go: a part removed since must leave none. The comparison's folder holds the export too, so only now.
   const results = [];
   const findings = [];
+  let databaseBuilt = null;
   if (docker) {
     prepareDatabase(database);
     // One Docker run at a time on the shared database: Grype replaces its schema folder on an update, under another run's scan (Codex, shared database round 3).
@@ -588,6 +615,7 @@ async function main(argv) {
       results.push({ name: unit.name, failed: "Grype's output is not JSON" });
       continue;
     }
+    databaseBuilt ??= typeof grype?.descriptor?.db?.status?.built === "string" ? grype.descriptor.db.status.built : null;
     const found = findingsOf({ name: unit.name, ref: unit.ref }, grype);
     findings.push(...found);
     results.push({ name: unit.name, distro: unit.distro, ...countsOf(found) });
@@ -613,6 +641,7 @@ async function main(argv) {
   if (!existsSync(path.join(outFolder, "findings.json"))) lines.push("  findings.json was not written.");
   lines.push("", "The findings are in findings.json and each part's .grype.json (and .grype.log when Grype failed). They say what is vulnerable: open them only when the person asks.");
   let offer = [];
+  let page = null;
   // One offer, and only after Grype read at least one part.
   if (root && ran.length > 0) {
     const { DEFAULT_WATCH_URL, freeCheckAddress, watchAddress } = await import("./session.mjs");
@@ -633,6 +662,13 @@ async function main(argv) {
       upload: `node scripts/upload.mjs <repository> --instance ${quote(instance.name)} --yes`,
     });
     lines.push("", ...offer);
+    page = pageOffer({ findings: totals.findings, coverage, token: findToken(watch).token !== "", address: freeCheckAddress(watch), file: path.relative(root, fullFile) });
+  }
+  // The page beside findings.json, in the person's run only: the comparison's form writes Grype's files and no more.
+  if (root) {
+    writeInside(root, ["grype", record, "report.html"], pageOf({ instance: instance.name, grype: version ?? `container ${ROUTES.grype_image}`, database: databaseBuilt, ranAt: new Date().toISOString().replace(/\.\d+Z$/, "Z"), results, findings, offer: page }));
+    const shownPage = path.relative(root, path.join(outFolder, "report.html"));
+    lines.splice(lines.indexOf("") + 1, 0, `The report, every finding with filters: ${plain(shownPage)}. Open it in a browser; it stays on this machine.`, "");
   }
   if (version === null) {
     lines.push("", `The database stays in ${shownFolder(database)} for the next run, shared by every repository on this machine. Delete the folder to remove it.`);
@@ -640,13 +676,13 @@ async function main(argv) {
     if (containerDatabase(path.join(root ?? "", ".deployed-stack-sbom", "grype-db"))) lines.push("An older copy, from before the database was shared, is in .deployed-stack-sbom/grype-db/: delete that folder to free about 3.5 GB.");
   }
   else lines.push("", "Grype keeps its database in its own cache; the first run downloads it.");
-  say(args.json, { ran: true, grype: version ?? ROUTES.grype_image, folder: outFolder, units: results, totals, offer }, lines);
+  say(args.json, { ran: true, grype: version ?? ROUTES.grype_image, folder: outFolder, report: root ? path.join(outFolder, "report.html") : null, units: results, totals, offer }, lines);
   process.exitCode = results.some((result) => result.failed) ? 1 : 0;
 }
 
 /** Grype's own files in its folder, and no other. */
 function clearGrype(folder) {
-  for (const name of readdirSync(folder)) if (name.endsWith(".grype.json") || name.endsWith(".grype.log") || name === "findings.json") rmSync(path.join(folder, name), { force: true });
+  for (const name of readdirSync(folder)) if (name.endsWith(".grype.json") || name.endsWith(".grype.log") || name === "findings.json" || name === "report.html") rmSync(path.join(folder, name), { force: true });
 }
 
 function countLine(counts) {

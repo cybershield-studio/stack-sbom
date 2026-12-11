@@ -331,9 +331,14 @@ Use this when the person asks for an SBOM of their deployed stack.
     - Choice 1: step 13.
     - Choice 2, Grype: run `node scripts/grype.mjs <repository> --instance
       <name>`, with `--download` when the note named the database download
-      (the person chose 2 knowing it). Say the total, by severity, the
-      findings known to be exploited and the folder, then its offer, if it printed one;
-      the counts for each part on "details". Name every part Grype failed
+      (the person chose 2 knowing it). It writes `report.html` beside the
+      findings: every finding, with filters, and the offer said to the
+      person. Open that page for them with the system's opener (`open` on
+      macOS, `xdg-open` on Linux): it is a local file, and nothing on it
+      loads from the network. Then say the total, by severity, the
+      findings known to be exploited and that the report is open, then
+      the script's offer, if it printed one; the counts for each part on
+      "details". Name every part Grype failed
       on or skipped, and say the total covers only the parts it read. Do not open its findings files unless the
       person asks: they say what is vulnerable. Exit 3: it asks before a
       download, or before Docker when Grype is not installed. Show what it
