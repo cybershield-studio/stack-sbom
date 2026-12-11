@@ -108,7 +108,11 @@ export function writeInside(root, parts, text) {
  * that no process can catch leaves one, for the next run's check of its pid.
  */
 export function takeLock(root, name, { waitMs = 0 } = {}) {
-  const folder = folderInside(root, []);
+  return takeLockIn(folderInside(root, []), name, { waitMs });
+}
+
+/** The same lock in a folder the caller has checked: Grype's shared database folder's parent, held by one Docker run at a time. */
+export function takeLockIn(folder, name, { waitMs = 0 } = {}) {
   const until = Date.now() + waitMs;
   for (;;) {
     const mine = `${name}.${process.pid}.${randomBytes(16).toString("hex")}.lock`;

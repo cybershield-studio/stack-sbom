@@ -34,8 +34,9 @@ import path from "node:path";
 import { fail, onlyArgument, plain, redacted } from "./cli.mjs";
 import { UNIT_KIND_OF, fileProblems, isObject, savedProblems } from "./stack.mjs";
 import { coverageFor } from "./reader.mjs";
-import { readDockerfile } from "./dockerfile.mjs";
+import { readDockerfile, windowsImage } from "./dockerfile.mjs";
 import { LOCKFILE_NAMES } from "./lockfile.mjs";
+import { parseDocument } from "./yaml.mjs";
 
 const USAGE = "Usage: node scripts/detect.mjs <repository> [--json]";
 
@@ -76,6 +77,43 @@ const LOCKFILES = {
   "packages.lock.json": { tool: "nuget", type: "nuget", exact: true },
   "gradle.lockfile": { tool: "gradle", type: "maven", exact: true },
 };
+
+/**
+ * Build systems by their build file, with the lockfile of theirs this skill
+ * reads, if any. A lockfile of another system under such a build file, with
+ * none of its own beside it, may be the build's tooling, not the application
+ * (the sweep, fault 1: a Maven repository's front-end `yarn.lock`).
+ */
+const BUILD_SYSTEMS = [
+  { system: "Maven", test: (name) => name === "pom.xml", lockfiles: [] },
+  { system: "Gradle", test: (name) => name === "build.gradle" || name === "build.gradle.kts", lockfiles: ["gradle.lockfile"] },
+  { system: "Mix", test: (name) => name === "mix.exs", lockfiles: [] },
+  { system: ".NET", test: (name) => name.endsWith(".csproj"), lockfiles: ["packages.lock.json"] },
+  { system: "Cargo", test: (name) => name === "Cargo.toml", lockfiles: ["Cargo.lock"] },
+];
+/**
+ * A folder that is, or holds as a word, one of these is for tooling, not the
+ * application: `mobile/android` (a Gemfile.lock for its build tools),
+ * `_integration-test`. Not `mobile` alone: a mobile application owns its
+ * lockfile (Codex, fixes round 4).
+ */
+const TOOLING_FOLDER_WORDS = new Set(["android", "ios"]);
+
+/** Why a lockfile, when lockfiles are the only evidence, may not be the application's: one line each, or none. */
+function lockfileDoubts(lock, buildFiles, lockPaths) {
+  const folder = path.posix.dirname(lock.path);
+  const under = (above) => above === "." || folder === above || folder.startsWith(`${above}/`);
+  const doubts = [];
+  for (const file of buildFiles) {
+    const above = path.posix.dirname(file.path);
+    if (!under(above) || file.lockfiles.some((name) => lockPaths.has(path.posix.join(above, name)))) continue;
+    doubts.push(`this repository also builds with ${file.system} (${file.path}), which has no lockfile here: ${lock.path} may be for build tooling`);
+    break;
+  }
+  const tooling = folder === "." ? undefined : folder.split("/").find((part) => part.toLowerCase().split(/[^a-z0-9]+/).some((word) => TOOLING_FOLDER_WORDS.has(word) || TEST_FOLDER_WORDS.has(word)));
+  if (tooling) doubts.push(`${lock.path} is under ${tooling}, a folder for tooling or tests: it may be for build tooling`);
+  return doubts;
+}
 
 /** A platform the application is deployed to, by the file that configures it. */
 const PLATFORM_FILES = {
@@ -137,6 +175,29 @@ const DOCKERFILE = /^(?:Dockerfile(?:\.[\w.-]+)?|[\w.-]+\.Dockerfile)$/;
 const DEPLOY_SCRIPT = /(?:^|[-_.])deploy(?:[-_.]|$)/i;
 const TEST_FILE = /\.(?:test|spec)\.[a-z]+$/;
 
+/** A folder name that is, or holds as a word, one of these is a test folder: `_integration-test`, `e2e`; never `latest` or `contest`. */
+const TEST_FOLDER_WORDS = new Set(["test", "tests", "e2e", "spec", "specs", "fixture", "fixtures", "integration"]);
+const PURPOSE_WORDS = { test: "looks like a test file", development: "looks like local development" };
+
+/**
+ * Whether a Compose file looks like one for tests or local development, and
+ * why (amendment §2.3 rule 3, "said, not hidden"): by its name
+ * (`.test.`, `.ci.`; `.dev.`, `-dev.`, `.override.`), by a folder of its
+ * path, or because every service is built here and none names an image.
+ * Null when nothing says so. A stack so marked is listed last and still
+ * offered: only the person says what runs.
+ */
+function purposeOf(file, services) {
+  const name = path.posix.basename(file);
+  if (/\.(?:test|ci)\./.test(name)) return { purpose: "test", basis: `its name, ${name}` };
+  if (/(?:\.dev|-dev|\.override)\./.test(name)) return { purpose: "development", basis: `its name, ${name}` };
+  const folder = path.posix.dirname(file).split("/").find((part) => part.toLowerCase().split(/[^a-z0-9]+/).some((word) => TEST_FOLDER_WORDS.has(word)));
+  if (folder) return { purpose: "test", basis: `its folder, ${folder}` };
+  // The amendment's local-development case. A deploy script that runs the file would say otherwise; scripts are not read yet (K15).
+  if (services.length > 0 && services.every((service) => service.build && !service.image)) return { purpose: "development", basis: "every service is built from the repository and none names an image" };
+  return null;
+}
+
 /**
  * Managed services, by kind, from the names of environment variables (never
  * their values). Out of scope for the file: named in the summary only
@@ -149,6 +210,28 @@ const SERVICE_KINDS = [
   { kind: "a mail service", test: /SMTP|SENDGRID|MAILGUN|POSTMARK|SES_|RESEND/ },
   { kind: "an AI model provider", test: /ANTHROPIC|OPENAI|GEMINI_|MISTRAL/ },
 ];
+
+/**
+ * Images that run a kind of service in the Compose file itself, by the
+ * image's own name: a word of this table first, and after it only words of
+ * a server build (`postgres:17`, `bitnami/postgresql`,
+ * `clickhouse/clickhouse-server`, `redis/redis-stack-server`; never
+ * `mongo-express`, a tool beside the database: Codex, fixes round 3). A kind the variables name, with such a
+ * service in the file, may be that service: it is not said to be out of
+ * scope (the sweep, fault 6). The one table of them.
+ */
+const IN_FILE_IMAGES = {
+  "a database or cache": ["postgres", "postgresql", "postgis", "mysql", "mariadb", "mongo", "mongodb", "redis", "valkey", "memcached", "clickhouse"],
+  "a mail service": ["mailhog", "mailpit", "smtp", "exim4"],
+};
+
+const SERVER_WORDS = new Set(["server", "stack", "community", "db"]);
+
+/** Whether an image's own name (its last path part, without the tag or digest) is one of a kind's images. */
+function imageOfKind(image, kindWords) {
+  const [first, ...rest] = image.split("@")[0].split("/").at(-1).split(":")[0].toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  return kindWords.includes(first) && rest.every((word) => SERVER_WORDS.has(word));
+}
 
 
 
@@ -201,169 +284,103 @@ function readText(root, file) {
   }
 }
 
-/** The text before an unquoted `#` that starts a comment. */
-function stripComment(line) {
-  let quote = null;
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    if (quote) {
-      if (char === quote) quote = null;
-    } else if (char === '"' || char === "'") quote = char;
-    else if (char === "#" && (index === 0 || /\s/.test(line[index - 1]))) return line.slice(0, index);
-  }
-  return line;
-}
-
 const unquote = (value) => value.trim().replace(/^(['"])(.*)\1$/, "$2");
 
-/** `[a, "b"]` → ["a", "b"]: a YAML flow list of plain values. */
-function flowList(value) {
-  const inner = value.trim().replace(/^[[{]/, "").replace(/[\]}]$/, "");
-  // Split at each comma outside quotes: `{ FOO: "a,b" }` is one entry.
-  const items = [];
-  let quote = null;
-  let start = 0;
-  for (let at = 0; at < inner.length; at += 1) {
-    const char = inner[at];
-    if (quote) {
-      if (char === "\\" && quote === '"') at += 1;
-      else if (char === quote) quote = null;
-    } else if (char === '"' || char === "'") quote = char;
-    else if (char === ",") {
-      items.push(inner.slice(start, at));
-      start = at + 1;
-    }
-  }
-  items.push(inner.slice(start));
-  return items.map(unquote).filter((item) => item !== "");
-}
+const isMap = (value) => value instanceof Map;
+/** A YAML scalar as text: a string, or a number or a boolean as written. Anything else is null. */
+const scalar = (value) => (typeof value === "string" ? value : typeof value === "number" || typeof value === "boolean" ? String(value) : null);
 
 /**
  * The parts of a Compose file this script needs: each service's image, build,
- * ports and environment names. A small reader of block YAML, not a YAML
- * parser (the skill has no dependency): it reads the usual layout, and a file
- * that uses anchors, merge keys or `extends` is marked as read in part.
+ * ports and environment names. The file is parsed as YAML by the bundled
+ * parser (`yaml.mjs`), so anchors, merge keys (`<<: *defaults`) and the flow
+ * form are read as Docker reads them: a service that takes its image or its
+ * build from a shared block has it here. `extends` is followed inside the
+ * file; a service that extends one in another file is read without it, and
+ * the file is marked as read in part. Only names leave this function: of
+ * `environment` the keys, of `env_file` a count.
  */
 function readCompose(text) {
-  const lines = text.split(/\r?\n/).map((raw) => stripComment(raw).replace(/\s+$/, ""));
-  // `services: { api: { build: . } }`, the flow form, is not read: said, so its builds are not taken as none (Codex, K14 round 4).
-  const partial = /(?:^|\s)(?:&|\*)[\w-]+|<<:|^\s*extends:/m.test(lines.join("\n")) ? "uses YAML anchors, merge keys or extends"
-    : lines.some((line) => /^services:\s*\S/.test(line)) ? "lists its services in flow form, which this reader does not read" : null;
-  let flowService = false;
-  const services = [];
-  let inServices = false;
-  let serviceIndent = null;
-  let service = null;
-  let section = null;
-  let sectionIndent = null;
-  let item = null;
-  const indentOf = (line) => line.length - line.trimStart().length;
-  for (const line of lines) {
-    if (line.trim() === "") continue;
-    const indent = indentOf(line);
-    const content = line.trim();
-    if (indent === 0) {
-      inServices = /^services:\s*$/.test(content);
-      serviceIndent = null;
-      service = null;
-      section = null;
-      continue;
-    }
-    if (!inServices) continue;
-    serviceIndent ??= indent;
-    if (indent === serviceIndent) {
-      // `"web":` is a service too (Codex, K14b round 3).
-      const name = content.match(/^(["']?)([\w.-]+)\1:\s*$/)?.[2];
-      // `api: { build: ./api }`, one service in flow form: not read, so said (Codex, K14 round 6).
-      if (!name && /^(["']?)[\w.-]+\1:\s*\{/.test(content)) flowService = true;
-      service = name ? { name, image: null, build: null, ports: [], environment: [], envFiles: 0 } : null;
-      if (service) services.push(service);
-      section = null;
-      continue;
-    }
-    if (!service) continue;
-    const key = content.match(/^([\w-]+):\s*(.*)$/);
-    if (section && indent > sectionIndent) {
-      readSectionLine(service, section, content, indent, () => item, (next) => (item = next));
-      continue;
-    }
-    if (!key) continue;
-    section = null;
-    item = null;
-    const [, name, value] = key;
-    if (name === "image") service.image = unquote(value) || null;
-    else if (name === "env_file") {
-      // Counted, never opened: the file holds the values.
-      if (value.trim()) service.envFiles += value.trim().startsWith("[") ? flowList(value).length : 1;
-      else section = "env_file";
-    }
-    else if (name === "build") {
-      service.build = { context: value.trim() ? unquote(value) : null, dockerfile: null };
-      // `build: { context: ./api, dockerfile: Dockerfile.prod }`, the flow form (Codex, K14 round 1).
-      if (value.trim().startsWith("{")) {
-        service.build.context = null;
-        for (const entry of flowList(value)) readSectionLine(service, "build", entry, 0, () => null, () => {});
-      }
-      if (!value.trim()) section = "build";
-    } else if (name === "ports" || name === "environment") {
-      if (value.trim().startsWith("[")) {
-        for (const entry of flowList(value)) {
-          if (name === "ports") service.ports.push(shortPort(entry));
-          else service.environment.push(entry.split("=")[0]);
-        }
-      } else if (value.trim().startsWith("{")) {
-        for (const entry of flowList(value)) service.environment.push(entry.split(":")[0].trim());
-      } else section = name;
-    }
-    if (section) sectionIndent = indent;
+  let root;
+  try {
+    // `merge`: the `<<` key, which Compose reads. `uniqueKeys: false`: a repeated key is Docker's to refuse, not ours.
+    const document = parseDocument(text, { merge: true, uniqueKeys: false, logLevel: "silent" });
+    if (document.errors.length > 0) return { services: [], partial: "not read: it is not valid YAML" };
+    // Maps keep the file's order and any key; the alias limit (100 by default) stops a file built to expand without end.
+    root = document.toJS({ mapAsMap: true });
+  } catch {
+    return { services: [], partial: "not read: its YAML could not be expanded" };
   }
+  const declared = isMap(root) && isMap(root.get("services")) ? root.get("services") : new Map();
+  // `"web":` is a service too (Codex, K14b round 3); a service with no body is one with nothing set.
+  const bodies = new Map();
+  for (const [name, body] of declared) {
+    if (typeof name === "string" && /^[\w.-]+$/.test(name) && (isMap(body) || body === null)) bodies.set(name, body ?? new Map());
+  }
+  let outside = false;
+  /** One service with what it extends inside this file: its own image and build win, lists add up, as Compose merges them. */
+  const resolve = (name, seen) => {
+    const body = bodies.get(name);
+    const own = serviceOf(name, body);
+    const parent = body.get("extends");
+    if (isMap(parent) && parent.has("file")) outside = true;
+    const from = typeof parent === "string" ? parent : isMap(parent) && !parent.has("file") ? parent.get("service") : null;
+    if (typeof from !== "string" || !bodies.has(from) || seen.has(from)) return own;
+    const base = resolve(from, new Set([...seen, name]));
+    return {
+      name,
+      image: own.image ?? base.image,
+      build: own.build ?? base.build,
+      ports: [...base.ports, ...own.ports],
+      environment: [...base.environment, ...own.environment],
+      envFiles: base.envFiles + own.envFiles,
+    };
+  };
+  const services = [...bodies.keys()].map((name) => resolve(name, new Set([name])));
   for (const entry of services) {
     entry.ports = entry.ports.filter(Boolean);
     entry.environment = [...new Set(entry.environment.filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)))].sort();
   }
-  return { services, partial: partial ?? (flowService ? "writes a service in flow form, which this reader does not read" : null) };
+  return { services, partial: outside ? "a service extends one in another file, which is not followed" : null };
 }
 
-function readSectionLine(service, section, content, indent, getItem, setItem) {
-  if (section === "build") {
-    const key = content.match(/^([\w-]+):\s*(.*)$/);
-    if (key?.[1] === "context") service.build.context = unquote(key[2]);
-    if (key?.[1] === "dockerfile") service.build.dockerfile = unquote(key[2]);
+/** What one service's own body says, before `extends`. */
+function serviceOf(name, body) {
+  const service = { name, image: null, build: null, ports: [], environment: [], envFiles: 0 };
+  const image = scalar(body.get("image"));
+  if (image && image.trim()) service.image = image.trim();
+  if (body.has("build")) {
+    const build = body.get("build");
+    service.build = isMap(build)
+      ? { context: scalar(build.get("context")), dockerfile: scalar(build.get("dockerfile")) }
+      : { context: scalar(build)?.trim() || null, dockerfile: null };
     // An inline Dockerfile is in the Compose file: it claims no file on disk (Codex, K14 round 4).
-    if (key?.[1] === "dockerfile_inline") service.build.inline = true;
-    return;
-  }
-  if (section === "env_file") {
-    if (/^-\s*\S/.test(content) || /^path:/.test(content)) service.envFiles += /^path:/.test(content) ? 0 : 1;
-    return;
-  }
-  if (section === "environment") {
-    const listed = content.match(/^-\s*(.+)$/);
-    if (listed) service.environment.push(unquote(listed[1]).split("=")[0]);
-    else {
-      const key = content.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:/);
-      if (key) service.environment.push(key[1]);
-    }
-    return;
+    if (isMap(build) && build.has("dockerfile_inline")) service.build.inline = true;
   }
   // ports: the short syntax (`- "127.0.0.1:8001:8000"`) or the long one (`- target: 80` and its keys).
-  const listed = content.match(/^-\s*(.*)$/);
-  if (listed) {
-    const long = listed[1].match(/^(target|published|host_ip|protocol):\s*(.*)$/);
-    if (long) {
+  const ports = body.get("ports");
+  for (const item of Array.isArray(ports) ? ports : []) {
+    if (isMap(item)) {
       const port = { published: null, target: null, bound: "all addresses" };
+      for (const key of ["target", "published", "host_ip"]) {
+        const value = scalar(item.get(key));
+        if (value !== null) setLong(port, key, value);
+      }
       service.ports.push(port);
-      setItem({ port, indent });
-      setLong(port, long[1], long[2]);
-    } else {
-      service.ports.push(shortPort(unquote(listed[1])));
-      setItem(null);
-    }
-    return;
+    } else if (scalar(item) !== null) service.ports.push(shortPort(scalar(item)));
   }
-  const long = content.match(/^(target|published|host_ip|protocol):\s*(.*)$/);
-  const current = getItem();
-  if (long && current) setLong(current.port, long[1], long[2]);
+  // environment: the names only, from a list of `NAME=value` or a map.
+  const environment = body.get("environment");
+  if (Array.isArray(environment)) {
+    for (const item of environment) if (typeof item === "string") service.environment.push(item.split("=")[0]);
+  } else if (isMap(environment)) {
+    for (const key of environment.keys()) if (typeof key === "string") service.environment.push(key);
+  }
+  // env_file: counted, never opened: the file holds the values.
+  const envFile = body.get("env_file");
+  if (Array.isArray(envFile)) service.envFiles += envFile.length;
+  else if (scalar(envFile)) service.envFiles += 1;
+  return service;
 }
 
 function setLong(port, key, value) {
@@ -433,14 +450,19 @@ function imageSource(service) {
   return { proposal: "published", basis: "pulled from Docker Hub" };
 }
 
-function servicesFrom(names) {
+/** The kinds of service the variables name; with `inFile`, the services of this file whose image is of that kind. */
+function servicesFrom(services) {
   const kinds = new Map();
-  for (const name of names) {
+  for (const name of services.flatMap((service) => service.environment)) {
     for (const { kind, test } of SERVICE_KINDS) {
       if (test.test(name.toUpperCase())) kinds.set(kind, [...(kinds.get(kind) ?? []), name]);
     }
   }
-  return [...kinds].map(([kind, from]) => ({ kind, from: [...new Set(from)].sort() }));
+  return [...kinds].map(([kind, from]) => {
+    const words = IN_FILE_IMAGES[kind] ?? [];
+    const inFile = services.filter((service) => service.image && imageOfKind(service.image, words)).map((service) => service.name);
+    return { kind, from: [...new Set(from)].sort(), ...(inFile.length > 0 ? { inFile } : {}) };
+  });
 }
 
 /** The repository's description, and the proposed parts of each stack. */
@@ -453,7 +475,10 @@ function detect(root) {
   const proxies = [];
   const deployScripts = [];
   const platformBuilds = new Map();
+  const buildFiles = [];
   for (const file of files) {
+    const build = BUILD_SYSTEMS.find(({ test }) => test(file.name));
+    if (build) buildFiles.push({ path: file.path, system: build.system, lockfiles: build.lockfiles });
     const lock = Object.hasOwn(LOCKFILES, file.name) ? LOCKFILES[file.name] : null;
     if (lock) {
       // `read`: this skill reads it for an application or a bundled app (lockfile.mjs); any other is read only where Syft finds it in an image.
@@ -474,7 +499,7 @@ function detect(root) {
       const text = readText(root, file);
       // Kept when unreadable: it may be the only evidence of a container (Codex, K2 round 6).
       dockerfiles.push(text === null
-        ? { path: file.path, stages: 0, finalFrom: null, base: null, fromBuild: [], partial: "not read: too large or unreadable" }
+        ? { path: file.path, stages: 0, finalFrom: null, base: null, fromBuild: [], windows: false, partial: "not read: too large or unreadable" }
         : { path: file.path, ...readDockerfile(text), partial: null });
     } else {
       const proxy = PROXY_FILES.find(({ test }) => test(file.name, file.folder));
@@ -504,7 +529,7 @@ function detect(root) {
       });
     }
     const envFiles = file.services.reduce((sum, service) => sum + service.envFiles, 0);
-    stacks.push({ from: file.path, partial: file.partial, parts, managedServices: servicesFrom(file.services.flatMap((service) => service.environment)), envFiles });
+    stacks.push({ from: file.path, partial: file.partial, purpose: purposeOf(file.path, file.services), parts, managedServices: servicesFrom(file.services), envFiles });
   }
   for (const platform of platforms) {
     const folder = path.posix.dirname(platform.path);
@@ -512,6 +537,8 @@ function detect(root) {
     stacks.push({
       from: platform.path,
       partial: null,
+      // A platform file in a test folder (`e2e/fly.toml`) is said as one too (Codex, fast track round 1).
+      purpose: purposeOf(platform.path, []),
       // The folder is what the saved answers name the application by (`folder`), so the lockfile probe reads the right one.
       parts: [{ name: "the application", kind: "application", platform: platform.platform, folder, lockfiles: near.map((lock) => lock.path), from: platform.path }],
       managedServices: [],
@@ -523,6 +550,7 @@ function detect(root) {
     stacks.push({
       from: "the Dockerfiles",
       partial: null,
+      purpose: null,
       parts: [
         { name: "a host", kind: "host", proposal: "runs the images these Dockerfiles build, if they run: where is it?", from: "the Dockerfiles" },
         ...dockerfiles.map((file) => ({
@@ -535,18 +563,144 @@ function detect(root) {
       envFiles: 0,
     });
   } else if (stacks.length === 0 && lockfiles.length > 0) {
+    // Lockfiles alone: each says why it may be a build's tooling, not the application, when the files say so (fault 1). The proposal stays.
+    const lockPaths = new Set(lockfiles.map((lock) => lock.path));
+    const doubts = lockfiles.flatMap((lock) => lockfileDoubts(lock, buildFiles, lockPaths));
     stacks.push({
       from: "the lockfiles",
       partial: null,
-      parts: [{ name: "the application", kind: "application", platform: "not named in the files: ask where it runs", folder: null, lockfiles: lockfiles.map((lock) => lock.path), from: "the lockfiles" }],
+      purpose: null,
+      parts: [{ name: "the application", kind: "application", platform: "not named in the files: ask where it runs", folder: null, lockfiles: lockfiles.map((lock) => lock.path), from: "the lockfiles", ...(doubts.length > 0 ? { doubts } : {}) }],
       managedServices: [],
       envFiles: 0,
     });
   }
+  // A stack that looks like a test or local development is listed last, its units too (amendment §2.3 rule 3).
+  stacks.sort((a, b) => Number(a.purpose !== null) - Number(b.purpose !== null));
   const units = unitsOf(root, { stacks, compose, dockerfiles, deployScripts, platformBuilds });
+  units.sort((a, b) => Number(Boolean(a.purpose)) - Number(Boolean(b.purpose)));
+  const alternatives = alternativesOf(stacks);
+  const startWith = startWithOf(stacks, alternatives, units);
   // A Compose file read in part may hold a linked service this script did not read (Codex, K14b round 4).
   const savedUnits = compare(units, readSaved(root), partial !== null || compose.some((file) => file.partial !== null));
-  return { partial, lockfiles, dockerfiles, compose: compose.map(({ path: where, services, partial: part }) => ({ path: where, services: services.length, partial: part })), platforms, proxies, deployScripts, stacks, detectedUnits: units.map(({ builds: _builds, folder: _folder, platform: _platform, ...rest }) => rest), savedUnits };
+  return { partial, lockfiles, dockerfiles, alternatives, startWith, compose: compose.map(({ path: where, services, partial: part }) => ({ path: where, services: services.length, partial: part })), platforms, proxies, deployScripts, stacks, detectedUnits: units.map(({ builds: _builds, folder: _folder, platform: _platform, guess: _guess, ...rest }) => rest), savedUnits };
+}
+
+/**
+ * Compose files that look like alternative ways to run one stack (the
+ * sweep, fault 8): sharing at least half of each one's service names,
+ * joined in a chain, wherever they are. No folder condition (owner,
+ * 2026-12-10): it missed n8n's `docker-caddy/` variant, and the names
+ * alone keep this repository's staging and combined files apart. Shared images
+ * are not a reason: a staging file and a production file run the same
+ * images (Codex, plan review). A file that looks like a test or local
+ * development is in no group. A group is a question for the person, never a
+ * filter: every unit keeps its key, its status and its offer, since a person
+ * may run two of them.
+ */
+function alternativesOf(stacks) {
+  const files = stacks.filter((stack) => stack.purpose === null && stack.from !== "the Dockerfiles" && stack.parts.some((part) => part.kind === "container"));
+  const names = new Map(files.map((stack) => [stack.from, new Set(stack.parts.filter((part) => part.kind === "container").map((part) => part.name))]));
+  const alike = (a, b) => {
+    const shared = [...names.get(a)].filter((name) => names.get(b).has(name)).length;
+    return shared * 2 >= names.get(a).size && shared * 2 >= names.get(b).size;
+  };
+  // Joined in a chain: a file alike to one of the group is in it.
+  const group = new Map(files.map((stack) => [stack.from, stack.from]));
+  const top = (file) => (group.get(file) === file ? file : top(group.get(file)));
+  for (const [at, a] of files.entries()) {
+    for (const b of files.slice(at + 1)) if (alike(a.from, b.from)) group.set(top(b.from), top(a.from));
+  }
+  const groups = new Map();
+  for (const stack of files) groups.set(top(stack.from), [...(groups.get(top(stack.from)) ?? []), stack.from]);
+  return [...groups.values()].filter((members) => members.length > 1).map((members) => {
+    const shared = [...names.get(members[0])].filter((name) => members.every((file) => names.get(file).has(name))).sort();
+    // `also`: what a file runs beyond what all of them run; `only`: what no other file of the group runs (Codex, fixes round 2).
+    return {
+      files: members,
+      shared,
+      adds: members.map((file) => ({
+        file,
+        also: [...names.get(file)].filter((name) => !shared.includes(name)).sort(),
+        only: [...names.get(file)].filter((name) => members.every((other) => other === file || !names.get(other).has(name))).sort(),
+      })),
+    };
+  });
+}
+
+/** The environment a name says, by its words (`deploy/prod`, `python-staging`), or null. */
+function environmentOf(name) {
+  const said = Object.entries(ENVIRONMENT_WORDS).filter(([, list]) => list.some((word) => words(name).includes(word))).map(([environment]) => environment);
+  return said.length === 1 ? said[0] : null;
+}
+
+const ENVIRONMENT_RANK = { production: 0, null: 1, staging: 2, development: 2 };
+
+/**
+ * The one stack a first run starts with (fast-track design §3.1): never a
+ * test file; a file marked as local development only when nothing else is
+ * left; production before no environment, before staging or development,
+ * by the file's path or, when it names none, its services' names. A file
+ * that runs production and staging services gives its production ones and
+ * those that name no environment. A group of alternatives is one
+ * candidate. When two candidates stay equal, none is proposed: the agent
+ * asks. A proposal, never an answer: F1 asks the person.
+ */
+function startWithOf(stacks, alternatives, units) {
+  const grouped = new Map(alternatives.flatMap((group) => group.files.map((file) => [file, group])));
+  // A unit's own environment: an image's by its Dockerfile's path, a service's by its name (Codex, fast track round 5).
+  const unitEnvironment = (unit) => environmentOf(unit.kind === "image" ? unit.from : unit.service ?? "");
+  // A file's environment: by its path, else by its services' names, production when any says so.
+  const fileEnvironment = (file) => {
+    const named = [...new Set(units.filter((unit) => unit.from === file).map(unitEnvironment).filter(Boolean))];
+    return environmentOf(file) ?? (named.includes("production") ? "production" : named.length === 1 ? named[0] : null);
+  };
+  // Evidence in a test folder (`e2e/Dockerfile`, `e2e/package-lock.json`) or named for tests (`Dockerfile.test`, `ci.Dockerfile`) is never the first proposal (Codex, fast track rounds 2 and 4).
+  const inTestFolder = (file) => purposeOf(file, [])?.purpose === "test"
+    || path.posix.basename(file).toLowerCase().split(/[^a-z0-9]+/).some((word) => TEST_FOLDER_WORDS.has(word) || word === "ci");
+  const seen = new Set();
+  const candidates = [];
+  for (const stack of stacks) {
+    if (stack.purpose?.purpose === "test") continue;
+    // A group is split by its files' environments: a prod file and a staging file are not one choice, two prod files are (Codex, fast track rounds 1 and 3).
+    const whole = grouped.get(stack.from);
+    const files = whole ? whole.files.filter((file) => fileEnvironment(file) === fileEnvironment(stack.from)) : [stack.from];
+    const group = files.length > 1 ? { files } : undefined;
+    if (group && seen.has(files.join("\n"))) continue;
+    if (group) seen.add(files.join("\n"));
+    // The Dockerfiles' stack is its images, each from its own Dockerfile.
+    const members = stack.from === "the Dockerfiles" ? units.filter((unit) => unit.kind === "image" && !inTestFolder(unit.from))
+      : stack.from === "the lockfiles" ? units.filter((unit) => unit.from === "the lockfiles" && unit.evidence.some((file) => !inTestFolder(file)))
+        : units.filter((unit) => (group ? group.files : [stack.from]).includes(unit.from));
+    if (members.length === 0) continue;
+    const byPath = environmentOf(group ? group.files.join(" ") : stack.from);
+    const named = [...new Set(members.map(unitEnvironment).filter(Boolean))];
+    // By its path, else by its services' names: production when any says so.
+    const environment = byPath ?? (named.includes("production") ? "production" : named.length === 1 ? named[0] : null);
+    // Services that name another environment are left out, whatever said this one (Codex, fast track round 1: deploy/prod with a worker-staging).
+    const chosen = environment ? members.filter((unit) => [environment, null].includes(unitEnvironment(unit))) : members;
+    // Nothing left to propose (a prod path running only a staging service): not a candidate (Codex, fast track round 3).
+    if (chosen.length === 0) continue;
+    const kept = chosen.length < members.length ? `: the ${environment} ones and those that name no environment` : "";
+    const basis = byPath ? `its path names ${byPath}${kept}` : environment ? `its services' names say ${environment}${kept}` : null;
+    candidates.push({
+      from: group ? group.files : [stack.from],
+      environment,
+      development: stack.purpose?.purpose === "development",
+      units: chosen.map((unit) => ({ name: unit.name, key: unit.key })),
+      basis: basis ?? "no environment is named",
+      ...(group ? { ask: "these files look like alternatives: ask which of them" } : {}),
+    });
+  }
+  const pool = candidates.some((candidate) => !candidate.development) ? candidates.filter((candidate) => !candidate.development) : candidates;
+  if (pool.length === 0) return null;
+  const best = Math.min(...pool.map((candidate) => ENVIRONMENT_RANK[candidate.environment]));
+  const top = pool.filter((candidate) => ENVIRONMENT_RANK[candidate.environment] === best);
+  const others = candidates.filter((candidate) => !top.includes(candidate)).map((candidate) => candidate.from.join(", "));
+  if (top.length > 1) return { proposed: null, tied: top.map((candidate) => candidate.from.join(", ")), others };
+  const [pick] = top;
+  const why = pick.development ? `${pick.basis}; it looks like local development, but no other candidate is left` : pick.basis;
+  return { proposed: { ...pick, basis: why }, tied: [], others };
 }
 
 /** The routes of the support matrix: what a detected unit would be collected by, and what each needs. */
@@ -581,6 +735,9 @@ const routesFor = (kind, where = null) => ROUTES.filter((row) => row.kind === ki
 /** A folder's own name, as an image's name guess; the repository's for the root. */
 const folderName = (root, folder) => (folder === "." || folder === "" ? path.basename(root) : path.posix.basename(folder));
 
+/** Windows containers are not collected (skill design §4): the unit is listed, with no route. */
+const WINDOWS_ROUTE_BASIS = "a Windows container: Windows containers are not collected";
+
 /** Where an image runs is the person's answer, so its route follows it (amendment §10.3). */
 const IMAGE_ROUTE_BASIS = "it follows where the person says the image runs: on a Docker host they reach, B; on Amazon ECS, J; on another cloud container service (Cloud Run, Azure Container Apps, App Runner), none yet";
 
@@ -599,10 +756,14 @@ function unitsOf(root, { stacks, compose, dockerfiles, deployScripts, platformBu
     for (const service of file.services) {
       const built = service.build ? builtDockerfile(file.path, service.build) : null;
       if (built) claimed.add(built);
-      if (file.services.length > 0 && stacks.some((stack) => stack.from === file.path)) {
+      const stack = stacks.find((each) => each.from === file.path);
+      if (file.services.length > 0 && stack) {
+        // Its image, or the Dockerfile it builds, is a Windows one (the sweep, fault 4).
+        const windows = windowsImage(service.image) || (built !== null && dockerfiles.some((each) => each.path === built && each.windows));
         units.push({
           key: unitKey("container", [file.path, service.name]), name: service.name, kind: "container", from: file.path, service: service.name, group: file.path,
-          evidence: [file.path], confidence: "declared", routes: routesFor("container", "host"), routeBasis: null, builds: built,
+          evidence: [file.path], confidence: "declared", routes: windows ? [] : routesFor("container", "host"), routeBasis: windows ? WINDOWS_ROUTE_BASIS : null, builds: built,
+          ...(stack.purpose ? { purpose: stack.purpose } : {}),
         });
       }
     }
@@ -612,7 +773,7 @@ function unitsOf(root, { stacks, compose, dockerfiles, deployScripts, platformBu
     if (!platform) continue;
     if (stack.from === "the lockfiles") {
       // No platform file: one application, named by no file; its key is fixed, so a new lockfile is the same unit (Codex, K14 plan review).
-      units.push({ key: unitKey("application", ["the lockfiles"]), name: "the application", kind: "application", from: "the lockfiles", service: null, group: null, evidence: platform.lockfiles, confidence: "inferred", routes: routesFor("application"), routeBasis: "the files name no platform: ask where it runs", folder: null, platform: null });
+      units.push({ key: unitKey("application", ["the lockfiles"]), name: "the application", kind: "application", from: "the lockfiles", service: null, group: null, evidence: platform.lockfiles, confidence: "inferred", routes: routesFor("application"), routeBasis: "the files name no platform: ask where it runs", folder: null, platform: null, ...(platform.doubts ? { doubts: platform.doubts } : {}) });
       continue;
     }
     for (const built of platformBuilds.get(stack.from) ?? []) {
@@ -632,11 +793,42 @@ function unitsOf(root, { stacks, compose, dockerfiles, deployScripts, platformBu
     const scripts = deployScripts.filter((script) => (folder === "." ? path.posix.dirname(script) === "." : script.startsWith(`${folder}/`)));
     const beside = dockerfiles.filter((other) => other.path !== file.path && path.posix.dirname(other.path) === folder && claimed.has(other.path)).map((other) => other.path);
     units.push({
-      key: unitKey("image", [file.path]), name: folderName(root, folder), kind: "image", from: file.path, service: null, group: null,
-      evidence: [file.path, ...scripts], confidence: "inferred", routes: routesFor("container"), routeBasis: IMAGE_ROUTE_BASIS, claimedBeside: beside, readInPart: unread,
+      key: unitKey("image", [file.path]), name: folderName(root, folder), guess: folderName(root, folder), kind: "image", from: file.path, service: null, group: null,
+      evidence: [file.path, ...scripts], confidence: "inferred", routes: file.windows ? [] : routesFor("container"), routeBasis: file.windows ? WINDOWS_ROUTE_BASIS : IMAGE_ROUTE_BASIS, claimedBeside: beside, readInPart: unread,
     });
   }
+  uniqueImageNames(units);
   return units;
+}
+
+/**
+ * Every image's name unique within one run (the sweep, fault 3): two images
+ * named by the same folder name each take the shortest end of their folder
+ * path that tells them apart (`alpine/hotspot`,
+ * `windows/windowsservercore/hotspot`); an image still sharing a name, with
+ * another image in the same folder or with a container, is "the image of
+ * <its Dockerfile>". Names that do not collide stay. The key is the
+ * Dockerfile's path and never changes with the name; `guess`, the folder's
+ * own name, is what the doubts compare.
+ */
+function uniqueImageNames(units) {
+  const images = units.filter((unit) => unit.kind === "image");
+  const folderParts = (unit) => {
+    const folder = path.posix.dirname(unit.from);
+    return folder === "." ? [] : folder.split("/");
+  };
+  for (const image of images) {
+    const others = images.filter((other) => other !== image && other.guess === image.guess);
+    if (others.length === 0) continue;
+    const parts = folderParts(image);
+    const ending = (list, size) => list.slice(-size).join("/");
+    const size = [...Array(parts.length).keys()].map((at) => at + 1).find((each) => others.every((other) => ending(folderParts(other), each) !== ending(parts, each)));
+    image.name = size === undefined ? `the image of ${image.from}` : ending(parts, size);
+  }
+  const others = new Set(units.filter((unit) => unit.kind !== "image").map((unit) => unit.name));
+  for (const image of images) {
+    if (others.has(image.name) || images.some((other) => other !== image && other.name === image.name)) image.name = `the image of ${image.from}`;
+  }
 }
 
 /** `cybershield-prod` → ["cybershield", "prod"]: the words of a name, three letters or more, to compare names that differ. */
@@ -652,8 +844,10 @@ const ENVIRONMENT_WORDS = { production: ["prod", "production", "prd"], staging: 
 function doubtOf(detected, saved) {
   // An image is named by its folder: a saved container of that name, or with a word of it, may be the image (Codex, K14b round 3).
   if (detected.kind === "image" && saved.kind === "container") {
-    if (saved.name === detected.name) return `the same name as the image's folder, ${detected.name}`;
-    const shared = words(detected.name).filter((word) => words(saved.name).includes(word));
+    // The folder's own name, not the name made unique (fault 3): the person names a unit by what it is, not by its path.
+    const guess = detected.guess ?? detected.name;
+    if (saved.name === guess) return `the same name as the image's folder, ${guess}`;
+    const shared = words(guess).filter((word) => words(saved.name).includes(word));
     return shared.length > 0 ? `a name that shares ${shared.length === 1 ? "the word" : "the words"} ${shared.join(", ")} with the image's folder` : null;
   }
   if (detected.kind === "container" && saved.kind === "container") {
@@ -749,9 +943,9 @@ function compare(units, saved, readInPart = false) {
     ].filter((entry, index, all) => all.findIndex((other) => other.appInstance === entry.appInstance && other.unit === entry.unit) === index);
     // Last, when nothing else points anywhere: an app instance's environment in a container's name, as a doubt for its containers with no link (Codex, K14b round 4).
     if (maybe.length === 0 && detected.kind !== "application") {
-      const named = (environment) => (ENVIRONMENT_WORDS[environment] ?? []).find((word) => words(detected.name).includes(word));
+      const named = (environment) => (ENVIRONMENT_WORDS[environment] ?? []).find((word) => words(detected.guess ?? detected.name).includes(word));
       maybe.push(...savedUnits.filter(({ unit, environment }) => unit.kind === "container" && unlinked(unit) && named(environment))
-        .map((entry) => ({ ...entry, basis: `its app instance's environment, ${entry.environment}, is in the name ${detected.name}` })));
+        .map((entry) => ({ ...entry, basis: `its app instance's environment, ${entry.environment}, is in the name ${detected.guess ?? detected.name}` })));
     }
     if (linked.length > 0) detected.status = { status: "linked", units: linked.map(ref) };
     else if (builtFor.length > 0) detected.status = { status: "built_for", units: builtFor.map(ref) };
@@ -788,20 +982,27 @@ function printText(root, out) {
   list("Deploy scripts", out.deployScripts, (file) => file);
   if (out.stacks.length === 0) lines.push("", "No stack proposed: no Compose file with services and no platform file.");
   for (const stack of out.stacks) {
-    lines.push("", `Proposed stack, from ${plain(stack.from)}${stack.partial ? ` (read in part: ${plain(stack.partial)})` : ""}:`);
+    const doubt = stack.purpose ? ` (${PURPOSE_WORDS[stack.purpose.purpose]}: ${plain(stack.purpose.basis)}; listed last, and the person can still pick it)` : "";
+    lines.push("", `Proposed stack, from ${plain(stack.from)}${stack.partial ? ` (read in part: ${plain(stack.partial)})` : ""}${doubt}:`);
     for (const part of stack.parts) {
       if (part.kind === "host") lines.push(`  - ${plain(part.name)} (host): ${plain(part.proposal)}`);
       else if (part.kind === "application") {
         const where = part.platform.startsWith("not named") ? "application; the files name no platform: ask where it runs" : `application on ${part.platform}`;
         lines.push(`  - ${plain(part.name)} (${plain(where)}), folder ${part.folder === null ? "not known: ask which folder it is built from" : plain(part.folder)}: lockfiles ${part.lockfiles.length > 0 ? part.lockfiles.map(plain).join(", ") : "none beside it"}`);
+        for (const doubt of part.doubts ?? []) lines.push(`    Doubt: ${plain(doubt)}.`);
       } else {
         const ports = part.ports.map((port) => `${port.published ?? "?"}→${port.target ?? "?"} on ${port.bound}`).join(", ");
         lines.push(`  - ${plain(part.name)} (container): image ${plain(part.image ?? "none")}; you build it? ${part.imageSource} (${plain(part.imageSourceBasis)}); ${plain(part.portsBasis)}${ports ? `: ${plain(ports)}` : ""}`);
       }
     }
     if (stack.managedServices.length > 0) {
-      lines.push("  Managed services, out of scope (named by kind, from variable names only):");
-      for (const service of stack.managedServices) lines.push(`    - ${plain(service.kind)}: ${service.from.map(plain).join(", ")}`);
+      lines.push("  Services the variables name (by kind, from variable names only). A managed one is out of scope:");
+      for (const service of stack.managedServices) {
+        const where = service.inFile
+          ? `${service.inFile.map(plain).join(", ")} in this file may be ${service.inFile.length === 1 ? "it" : "them"}`
+          : "managed, out of scope";
+        lines.push(`    - ${plain(service.kind)}: ${where} (${service.from.map(plain).join(", ")})`);
+      }
     }
     if (stack.envFiles > 0) lines.push(`  ${stack.envFiles} env_file entr${stack.envFiles === 1 ? "y" : "ies"} not read: the variables they set, and the services those name, are not listed.`);
   }
@@ -821,19 +1022,47 @@ function routeLine(routes, basis) {
 const HOST_ROUTES = ROUTES.filter((row) => row.kind === "host").map((row) => ({ route: row.route, needs: row.needs }));
 const refText = (entry) => `unit ${plain(entry.unit)} of app instance ${plain(entry.appInstance)}`;
 
+function printStart(lines, start) {
+  if (!start) return;
+  if (start.proposed) {
+    const pick = start.proposed;
+    lines.push("", `Start with (fast track): ${pick.from.map(plain).join(", ")}, ${pick.environment ? `the ${pick.environment} stack` : "a stack whose environment the files do not name: ask whether it is production"} (${plain(pick.basis)}).`);
+    lines.push(`  Its units: ${pick.units.map((unit) => plain(unit.name)).join(", ") || "none found"}.`);
+    if (pick.ask) lines.push(`  ${plain(pick.ask)}.`);
+    if (start.others.length > 0) lines.push(`  Over: ${start.others.map(plain).join("; ")}. Offer one of them only after the first result.`);
+  } else {
+    lines.push("", `Start with (fast track): no single candidate. Ask once which the person wants first: ${start.tied.map(plain).join("; ")}.`);
+  }
+}
+
 function printUnits(lines, out) {
+  printStart(lines, out.startWith);
+  for (const group of out.alternatives) {
+    lines.push("", `These ${group.files.length} files look like alternative ways to run one stack: ask once which of them the person runs, one or more, before their units: files of two separate apps can share service names too. Each unit below is still offered.`);
+    lines.push(`  All of them run: ${group.shared.length > 0 ? group.shared.map(plain).join(", ") : "no service in common"}.`);
+    for (const { file, also, only } of group.adds) {
+      const more = also.length > 0 ? `: also ${also.map(plain).join(", ")}` : ": nothing more";
+      lines.push(`  - ${plain(file)}${more}${only.length > 0 ? `; only this file: ${only.map(plain).join(", ")}` : ""}`);
+    }
+  }
   // The saved units are said even when the files show no unit any more (Codex, K14b round 1).
   if (out.detectedUnits.length > 0) lines.push("", "Deployable units found (proposals: only the person puts a unit in an app instance, and only the person names a host, an EC2 instance or a VM):");
   const groups = [...new Set(out.detectedUnits.map((unit) => unit.group))];
   for (const group of groups) {
     const members = out.detectedUnits.filter((unit) => unit.group === group);
     if (group === null) lines.push("  Images built here that no file deploys, and units no file places:");
-    else if (members[0].kind === "container") lines.push(`  From ${plain(group)}: containers this file runs together, often on one host. Which host or hosts is not in the files: ask. The host's ${routeLine(HOST_ROUTES, null).replace(/^Route/, "route")}`);
+    else if (members[0].kind === "container") {
+      const alternative = out.alternatives.find((each) => each.files.includes(group));
+      const doubt = members[0].purpose ? ` It ${PURPOSE_WORDS[members[0].purpose.purpose]} (${plain(members[0].purpose.basis)}): offer its units last, after the others, with this reason; the person can still pick them.`
+        : alternative ? ` One of the ${alternative.files.length} alternatives above.` : "";
+      lines.push(`  From ${plain(group)}: containers this file runs together, often on one host.${doubt} Which host or hosts is not in the files: ask. The host's ${routeLine(HOST_ROUTES, null).replace(/^Route/, "route")}`);
+    }
     else lines.push(`  From ${plain(group)}:`);
     for (const unit of members) {
       const scripts = unit.evidence.filter((file) => file !== unit.from);
       const from = unit.kind === "image" ? `, from ${plain(unit.from)}${scripts.length > 0 ? `; deploy script${scripts.length === 1 ? "" : "s"} in its folder, not read: ${scripts.map(plain).join(", ")}` : ""}` : "";
       lines.push(`    - ${plain(unit.name)} (${KIND_WORDS[unit.kind]}; ${unit.confidence})${from}`);
+      for (const doubt of unit.doubts ?? []) lines.push(`        Doubt: ${plain(doubt)}. Ask before it is saved as the application.`);
       if (unit.readInPart?.length > 0) lines.push(`        ${unit.readInPart.map(plain).join(", ")} ${unit.readInPart.length === 1 ? "was" : "were"} read in part, and may build it: ask.`);
       if (unit.claimedBeside?.length > 0) lines.push(`        Beside it, ${unit.claimedBeside.map(plain).join(", ")} is built by a Compose service or a platform; this one is built by none.`);
       lines.push(`        ${routeLine(unit.routes, unit.routeBasis)}`);

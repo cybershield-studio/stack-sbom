@@ -33,7 +33,10 @@ folder, with Node.js 24 or later. Give each script the paths it needs:
 Follow these rules for the whole run.
 
 1. Read only. Do not change, move or delete the person's files. Write only
-   inside `<repository>/.deployed-stack-sbom/`. Install nothing. The
+   inside `<repository>/.deployed-stack-sbom/`; the one exception is
+   Grype's database for Docker, kept once for every repository in
+   `deployed-stack-sbom/grype-db/` in the user's cache folder, as an
+   installed Grype keeps its own in its cache. Install nothing. The
    downloads are Syft's read of each image, inside `scripts/collect.mjs`,
    and, when the person picks Grype, Grype's database and, after their yes,
    Grype's pinned image, inside `scripts/grype.mjs`.
@@ -77,7 +80,61 @@ join units of different kinds, such as a container image and a Vercel
 application. It can hold what no file shows: an EC2 instance, a VM and its
 operating system. `detect` finds deployable units in the files; it never
 proposes an app instance. You help the person define each one, in a short
-conversation:
+conversation.
+
+### The first run: the fast track
+
+With no saved answers, start here, unless the person asks for all their
+stacks at once. Finish one deployed stack, the most important one, and
+show its result. Ask three questions and the two safety gates, no more.
+A person who meets twenty questions before any result stops halfway.
+
+1. **F1, which stack.** `detect` prints "Start with (fast track)": the
+   files, the environment, the units, and why. Ask in one message: "I will
+   start with these units, your <environment> stack. Right, or another one?
+   Does it have a part no file here shows, or one from another file (a
+   Vercel front end, say)?" Follow what it prints:
+   - It names no environment: ask whether this is production.
+   - It names staging: ask whether a production stack exists that the
+     files do not show, and start with that one if it does.
+   - Alternatives: ask which of the files, in the same message.
+   - No single candidate: ask which of the ones it lists comes first.
+2. **F2, where it runs.** The host, by its ssh alias or `user@host`, or
+   this machine; all of the stack's containers run there unless the person
+   says otherwise. Ask more only when collection needs it, in the same
+   message: for an application on a platform, the commit it serves now
+   (from the platform's dashboard; never assume it); for source run on a
+   host, the commit checked out there; for an application `detect` found by
+   its lockfiles alone, its folder; for a container on Amazon ECS, the AWS
+   CLI profile, the region, and its CloudFormation stack, its cluster and
+   service, or its schedule.
+3. **Save the rest as defaults.** Ask nothing else. Save:
+   - the environment F1 settled, `environment_asked: true`; the name and
+     a new asset labelled `<repository>-<environment>`;
+   - `data_kinds: null`, `data_kinds_asked: true`;
+   - `exposure` not set: a published port is evidence, not the answer;
+   - `image_source`: `own` when a Compose file builds the image,
+     `published` for an official Docker Hub image (no namespace, such as
+     `postgres`), not set for any other;
+   - the Dockerfile a Compose `build` names; `stop_before_upload: true`.
+4. **Say the defaults once,** at the top of the approval message of step 7
+   in "Make an SBOM", under the heading "What I assumed": each default
+   with its basis, the images whose source is not set ("say if you build
+   any of these"), and "tell me if any is wrong". Do not wait for an
+   answer before the approval.
+5. Go on with "Make an SBOM of a deployed stack" from step 6. Ask question
+   11 after the build (F3), and the upload's yes.
+6. **After the first result, one offer, once:** "Next, if you want: add
+   another deployed stack (the next candidate `detect` named), or refine
+   this one (who can reach each part, the data it handles)." When a
+   container is built here from a folder with a JavaScript lockfile, add:
+   "packages a bundler compiles into that app are not in this result yet."
+   Ask nothing unless the person picks. Never repeat the offer.
+
+### The full flow
+
+When the person asks for all their stacks, or picks "add another" after
+the first result:
 
 1. Group first. Propose which detected units make each app instance, from
    the units' files and names: "these two units, with a host you name,
@@ -86,12 +143,14 @@ conversation:
    answer.
 2. The person confirms, splits or merges. Ask once for each proposed app
    instance, not once for each unit.
-3. Ask for what no file shows: the host of each group of containers (an EC2
-   instance, a VM, this machine), whether an application runs on a
-   platform or from source cloned on a host, and the annotations in
+3. Ask for what no file shows, once for each stack, never once for each
+   part: the host its containers run on (only a part that runs elsewhere
+   is asked alone), whether an application runs on a platform or from
+   source cloned on a host, and the annotations in
    `references/questions.md` (environment, exposure, data kinds). Never ask
    what is saved.
-4. Before the save, say for each unit whether a route can collect it.
+4. Before the save, say in one line whether a route can collect the
+   stack's units, then name each unit that cannot be collected.
 5. Save each unit with `detected`, the key of the detected unit it came
    from. A host the person adds has none.
 
@@ -106,7 +165,10 @@ Use this when the person asks for an SBOM of their deployed stack.
 3. Run `node scripts/detect.mjs <repository>` on every run, before any
    question: the groups come first. With no saved
    answers, define the app instances with the person, as the section above
-   says. With saved answers, show only what changed:
+   says: the fast track, unless the person asked for all their stacks.
+   With saved answers, show only what changed, once for each file, never
+   once for each unit ("this file has 3 new services: add them to the app
+   instance?"):
    - "In unit … of app instance …" or "Built for unit …": say nothing new.
    - "May be unit … of app instance …": ask whether it is that unit. On a
      yes, run `node scripts/answers.mjs link <repository> --instance <app
@@ -126,11 +188,22 @@ Use this when the person asks for an SBOM of their deployed stack.
    - "Its file is gone", or "no file seems to describe it": say it once, and
      ask whether the unit still runs. Remove nothing.
    - "Not theirs": do not offer it.
+   - A file that "looks like a test file" or "looks like local
+     development": offer its units last, after the others, and say the
+     reason. The person can still pick them.
+   - "These files look like alternative ways to run one stack": before
+     their units, ask once which of the files the person runs, one or more,
+     and say what each adds: two separate apps can share service names too.
+     Offer the units of the files they name first. Then offer the other
+     files' units as the rest.
 4. For each app instance, ask the questions about it in
    `references/questions.md` that are not saved, one at a time. Offer to
-   skip the two optional ones.
-5. Ask the questions about each part that are not saved. Show the basis
-   `detect` gives for each one first.
+   skip the two optional ones. In the fast track, ask none: F1 and the
+   defaults answer them.
+5. Ask the questions about the parts that are not saved, once for the
+   stack (questions 6 to 8 say how), with those `show` lists as "Not set".
+   Show the basis `detect` gives first. In the fast track, ask none: F2
+   and the defaults answer them.
 6. Write the answers as a draft in `<repository>/.deployed-stack-sbom/` and
    run `node scripts/answers.mjs save <repository> --from <draft>`. Exit 1:
    fix what it lists with the person, and save again.

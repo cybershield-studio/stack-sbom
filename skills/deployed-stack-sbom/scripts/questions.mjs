@@ -15,10 +15,21 @@ export const VALUES = {
   data_where: ["here", "managed_service"],
 };
 
-/** The questions a unit still needs, by kind: what `show` and `save` list as still to ask. */
+/** The answers a unit needs before it can be collected, by kind: what `show` and `save` list as still to ask. */
 export const UNIT_QUESTIONS = {
-  // A host's exposure is not asked: the file says `host` (guide §6.4).
   host: ["where"],
-  container: ["where", "exposure", "image_source"],
-  application: ["where", "exposure", "folder", "commit"],
+  container: ["where"],
+  application: ["where", "folder", "commit"],
+};
+
+/**
+ * The answers that refine a unit, by kind: never asked one by one. The fast
+ * track leaves them unset on purpose (fast-track design §3.3); `show` counts
+ * them on one line, to ask only when the person wants to refine.
+ */
+export const UNIT_REFINEMENTS = {
+  // A host's exposure is not asked: the file says `host` (guide §6.4).
+  host: [],
+  container: ["exposure", "image_source"],
+  application: ["exposure"],
 };

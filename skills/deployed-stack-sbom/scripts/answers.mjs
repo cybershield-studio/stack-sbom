@@ -40,7 +40,7 @@ import { takeLock, writeInside } from "./files.mjs";
 import path from "node:path";
 import { AWS_ECS_KEYS } from "./aws-ecs.mjs";
 import { fail, plain, redacted } from "./cli.mjs";
-import { UNIT_QUESTIONS } from "./questions.mjs";
+import { UNIT_QUESTIONS, UNIT_REFINEMENTS } from "./questions.mjs";
 import { instanceHash } from "./session.mjs";
 import { DETECTED_KEY, UNIT_KIND_OF, fileProblems, isObject, refProblems, savedProblems, stripRefs, validate } from "./stack.mjs";
 
@@ -71,6 +71,17 @@ function openQuestions(instance) {
   }
   if (!instance.asset) open.push("asset: new, or an update of which one");
   return open;
+}
+
+/** What could still refine an instance, counted, never listed unit by unit: "exposure of 3 parts". */
+function refinements(instance) {
+  const counts = new Map();
+  for (const unit of instance.units) {
+    for (const question of UNIT_REFINEMENTS[unit.kind] ?? []) {
+      if (unit[question] === undefined || unit[question] === null) counts.set(question, (counts.get(question) ?? 0) + 1);
+    }
+  }
+  return [...counts].map(([question, count]) => `${question.replace("_", " ")} of ${count} part${count === 1 ? "" : "s"}`);
 }
 
 function readStack(file) {
@@ -201,6 +212,8 @@ function describe(instance) {
   }
   const open = openQuestions(instance);
   lines.push(open.length > 0 ? `  Still to ask: ${open.map(plain).join("; ")}` : "  Nothing left to ask.");
+  const refine = refinements(instance);
+  if (refine.length > 0) lines.push(`  Not set (the fast track leaves them; the full flow asks each once for the stack, the fast track only if the person asks): ${refine.join("; ")}`);
   return lines.join("\n");
 }
 
@@ -334,7 +347,7 @@ function main(argv) {
     const refs = refProblems(stack.instances);
     const instances = stack.instances.map((instance, index) => {
       const problems = [...validate({ instance: stripRefs(instance) }).problems, ...refs[index]];
-      return redacted({ ...known(instance), open_questions: problems.length === 0 ? openQuestions(instance) : [], problems });
+      return redacted({ ...known(instance), open_questions: problems.length === 0 ? openQuestions(instance) : [], refinements: problems.length === 0 ? refinements(instance) : [], problems });
     });
     console.log(json ? JSON.stringify({ file: redacted(file), instances }, null, 2) : instances.map((instance) => describeShown(instance)).join("\n\n"));
     process.exitCode = instances.some((instance) => instance.problems.length > 0) ? 1 : 0;
@@ -379,7 +392,7 @@ function main(argv) {
   } catch (error) {
     fail(plain(redacted(String(error instanceof Error ? error.message : error))));
   }
-  const out = { saved: true, file: redacted(file), instance: { ...saved, open_questions: openQuestions(saved) } };
+  const out = { saved: true, file: redacted(file), instance: { ...saved, open_questions: openQuestions(saved), refinements: refinements(saved) } };
   // A host name is the server's address: kept out of the SBOM file, but in stack.json, which a team may commit.
   const named = saved.units.some((unit) => unit?.where?.ssh_host);
   const note = named ? `\nNote: ${plain(path.relative(root, file))} holds a host's name (ssh_host). It never goes into the SBOM file; commit stack.json only if that name may be read there.` : "";

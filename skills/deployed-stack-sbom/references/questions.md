@@ -9,6 +9,21 @@ The values in `code` are the only ones `scripts/answers.mjs` accepts. Put the
 person's answer into one of them. When no value fits, ask again; do not pick
 the nearest one.
 
+## The fast track (a first run)
+
+A first run with no saved answers asks only these, then shows the result
+(`SKILL.md`, "The first run: the fast track"). Every other answer below is
+saved as a default and said once, under "What I assumed".
+
+| # | Ask | Saves |
+|---|---|---|
+| F1 | Which stack first: `detect`'s "Start with" proposal, its environment, and any part no file here shows | the units, `environment`, `name`, `asset` |
+| F2 | Where it runs: the host (ssh alias, `user@host`, this machine), and only what collection needs: a platform application's live commit, the commit checked out for source on a host, the folder of an application found by its lockfiles alone, or ECS's profile, region and target | `where`, `commit`, `folder` |
+| F3 | Question 11, after the build | `standard_export` |
+
+The command approval (8b) and the upload's yes are safety gates: always
+asked.
+
 ## About the app instance
 
 Ask these once the person has grouped the detected units into app
@@ -35,9 +50,9 @@ packages were read.) Then ask:
 | # | Ask | Values | In the draft |
 |---|---|---|---|
 | 5 | Is this right: these parts, each of this kind? Remove what does not run; add what is missing. | `host`, `container`, `application` | `instance.units`, each with a `name` and a `kind` |
-| 6 | Where does each part run? A host: this machine, or which ssh alias or `user@host`? A container: on which host, or on Amazon ECS? An application: on which platform, or on which host, when its source is cloned there and run? | host: `{ "here": true }`, `{ "ssh_alias": "<alias>" }` or `{ "ssh_host": "<user@host>" }`; container: `{ "host": "<host unit name>" }`, or on ECS `{ "aws_ecs": { "profile", "region", and one target } }`; application: `{ "platform": "<name>" }`, or `{ "host": "<host unit name>" }` | `where` of each unit |
-| 7 | Can a person on the internet send requests to it? Not asked of a host: its file says `host` (guide §6.4). | `internet`, `host` (the host itself), `internal` (only other parts reach it) | `exposure` of each unit |
-| 8 | For each container: do you build this image, or pull someone else's? | `own`, `published` | `image_source` of each container |
+| 6 | Where does the stack run? Ask once: "these all run on one host: which?" A host: this machine, or which ssh alias or `user@host`? Ask a part alone only when it runs elsewhere: a container on Amazon ECS, or an application on a platform, or on a host where its source is cloned and run. | host: `{ "here": true }`, `{ "ssh_alias": "<alias>" }` or `{ "ssh_host": "<user@host>" }`; container: `{ "host": "<host unit name>" }`, or on ECS `{ "aws_ecs": { "profile", "region", and one target } }`; application: `{ "platform": "<name>" }`, or `{ "host": "<host unit name>" }` | `where` of each unit |
+| 7 | Which of these can a person on the internet send requests to? Ask once for the stack, with `detect`'s ports as evidence. The parts named are `internet`; the others stay unset unless the person says `host` or `internal`. Not asked of a host: its file says `host` (guide §6.4). Not asked in the fast track. | `internet`, `host` (the host itself), `internal` (only other parts reach it) | `exposure` of each unit |
+| 8 | Do you build any of these images? Ask once, listing only the images the defaults leave unset: `own` when a Compose file builds it and `published` for an official Docker Hub image (no namespace) are saved without asking. | `own`, `published` | `image_source` of each container |
 
 For a unit that came from a unit `detect` found, save that detected unit's
 key as its `detected` (`detect` prints it as `Key:`). A host the person

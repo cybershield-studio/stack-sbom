@@ -25,8 +25,13 @@
  *   and exits 3: the agent asks the person. Only with `--docker`, after
  *   their yes, it runs Grype from `grype_image`, the publisher's image named
  *   by the digest of its multi-arch index. The container gets the part's
- *   file read-only and `.deployed-stack-sbom/grype-db/` for Grype's
- *   database, and nothing else: no Docker socket, no repository, no
+ *   file read-only and one database folder for Grype's database, shared
+ *   by every repository on this machine (the owner, 2026-12-10: one 3.5 GB
+ *   copy, not one in each repository): `deployed-stack-sbom/grype-db/` in
+ *   the user's cache folder (`$XDG_CACHE_HOME`, else `~/Library/Caches` on
+ *   a Mac, `~/.cache` elsewhere), the one place it writes outside
+ *   `.deployed-stack-sbom/`, as an installed Grype keeps its own in its
+ *   cache. Nothing else: no Docker socket, no repository, no
  *   credential. It runs as the person's own user, with a private `/tmp` in
  *   memory: the image's own is not writable for that user. `TMPDIR` is the
  *   database folder: Grype downloads its archive (218 MB) there, on disk,
@@ -52,13 +57,14 @@
 
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_BYTES, coverageRows, notCheckedRows, readAssetInventory, shrinkInventory } from "./reader.mjs";
 import { compareVersions } from "./capability.mjs";
 import { fail, plain, redacted } from "./cli.mjs";
-import { folderInside, writeInside } from "./files.mjs";
+import { folderInside, takeLockIn, writeInside } from "./files.mjs";
 import { ownFolder } from "./export.mjs";
 import { findToken } from "./token.mjs";
 
@@ -193,8 +199,71 @@ export function localDatabase() {
   }
 }
 
-/** Whether the container's folder holds a database: Grype keeps it as `<schema>/vulnerability.db`. */
+/**
+ * The container's database folder, one for every repository on this machine:
+ * `deployed-stack-sbom/grype-db/` in the user's cache folder.
+ * @param {Record<string, string | undefined>} [env]
+ * @param {string} [platform]
+ * @param {string} [home]
+ */
+export function sharedDatabaseFolder(env = process.env, platform = process.platform, home = homedir()) {
+  const cache = env.XDG_CACHE_HOME && path.isAbsolute(env.XDG_CACHE_HOME) ? env.XDG_CACHE_HOME
+    : platform === "darwin" ? path.join(home, "Library", "Caches")
+      : platform === "win32" ? (env.LOCALAPPDATA || path.join(home, "AppData", "Local"))
+        : path.join(home, ".cache");
+  return path.join(cache, "deployed-stack-sbom", "grype-db");
+}
+
+/** The folder as the person reads it: their home as `~`, so no user name is printed, and any value the privacy check flags hidden (Codex, shared database round 2). */
+const shownFolder = (folder) => {
+  const home = homedir();
+  return redacted(folder.startsWith(`${home}${path.sep}`) ? `~${folder.slice(home.length)}` : folder);
+};
+
+/**
+ * Made for a run, after the person's yes. The cache folder is the person's
+ * own, as they set it up: a link there is their choice (another disk), and
+ * no repository can set it, so it is followed (Codex, shared database round
+ * 2, a P1 declined: the link guards are against a scanned repository).
+ * The skill's two folders in it, `deployed-stack-sbom` and `grype-db`, are
+ * each checked before the next is made, and never followed through a link:
+ * the container mounts the last (Codex, shared database round 1). A folder
+ * that cannot be made is said by its shown path, never Node's message with
+ * the full one (round 4).
+ */
+function prepareDatabase(folder) {
+  const cache = path.dirname(path.dirname(folder));
+  const made = (current, options) => {
+    try {
+      mkdirSync(current, options);
+    } catch (error) {
+      if (error?.code !== "EEXIST") fail(`${plain(shownFolder(current))} could not be made (${plain(String(error?.code ?? "an error"))}): Grype's database needs it.`);
+    }
+  };
+  made(cache, { recursive: true });
+  for (const current of [path.dirname(folder), folder]) {
+    made(current, { mode: 0o700 });
+    if (!ownFolderHere(current)) fail(`${plain(shownFolder(current))} is a link or not a folder: Grype's database is not mounted from it.`);
+  }
+}
+
+/** Whether a path is a real folder, not a link. */
+function ownFolderHere(folder) {
+  try {
+    const stat = lstatSync(folder);
+    return !stat.isSymbolicLink() && stat.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the container's folder holds a database: Grype keeps it as
+ * `<schema>/vulnerability.db`. Only through the skill's own two folders,
+ * never a link, as the run mounts it (Codex, shared database round 4).
+ */
 export function containerDatabase(folder) {
+  if (!ownFolderHere(path.dirname(folder)) || !ownFolderHere(folder)) return false;
   try {
     return readdirSync(folder).some((name) => existsSync(path.join(folder, name, "vulnerability.db")));
   } catch {
@@ -213,7 +282,7 @@ export function choiceNote({ version, older = false, docker, database }) {
   if (version !== null) return database ? null : `The first time, Grype downloads its vulnerability database: ${DATABASE_SIZE}.`;
   if (!docker) return "Grype is not installed here, and Docker does not answer: choice 2 needs Grype installed first (the skill installs nothing).";
   const image = `Grype is not installed here: it would run from its publisher's image in Docker (${IMAGE_SIZE}), after a yes`;
-  return database ? `${image}.` : `${image}, and download its vulnerability database: ${DATABASE_SIZE}.`;
+  return database ? `${image}.` : `${image}, and download its vulnerability database once for every repository on this machine: ${DATABASE_SIZE}.`;
 }
 
 /** The installed Grype's version, or null when none answers. */
@@ -257,7 +326,21 @@ export function dockerCommand(file, distro, database, { uid = process.getuid?.()
   };
 }
 
-const shown = ({ command, args }) => [command, ...args].map(quote).join(" ");
+/**
+ * One word of a command as the person reads it: their home as `~`, so no
+ * user name is printed (Codex, shared database round 1), or as `"$HOME"`
+ * before a quoted rest when the rest needs quotes, since a shell does not
+ * expand `~` inside them (round 5). Any value the privacy check flags is
+ * hidden. Docker gets the full paths.
+ */
+export function shownArg(value) {
+  const home = homedir();
+  if (!value.startsWith(`${home}${path.sep}`)) return quote(redacted(value));
+  const rest = redacted(value.slice(home.length));
+  return /^[A-Za-z0-9_./:@=-]+$/.test(rest) ? `~${rest}` : `"$HOME"${quote(rest)}`;
+}
+
+const shown = ({ command, args }) => [command, ...args].map(shownArg).join(" ");
 
 /**
  * One run: Grype's JSON streamed to `out`, its messages to a log; neither is
@@ -368,7 +451,7 @@ async function main(argv) {
     const root = path.resolve(args.positional[0]);
     loadInstance(root, args.instance);
     const older = version !== null && (order === null || order < 0);
-    const database = version !== null ? !older && localDatabase() : containerDatabase(path.join(root, ".deployed-stack-sbom", "grype-db"));
+    const database = version !== null ? !older && localDatabase() : containerDatabase(sharedDatabaseFolder());
     const note = choiceNote({ version, older, docker, database });
     say(args.json, { grype: version, tested: ROUTES.grype_tested, docker, database, note }, [note === null ? "Grype is ready here, with its database: choice 2 needs no note." : `For choice 2: ${note}`]);
     return;
@@ -438,7 +521,7 @@ async function main(argv) {
     return;
   }
   const units = index.units;
-  const database = docker ? folderInside(root, ["grype-db"]) : null;
+  const database = docker ? sharedDatabaseFolder() : null;
   const commands = units.filter((unit) => unit.file).map((unit) => {
     const file = path.join(exportFolder, unit.file);
     return { unit, command: docker ? dockerCommand(file, unit.distro, database) : localCommand(file, unit.distro) };
@@ -450,8 +533,8 @@ async function main(argv) {
       `named by digest: ${ROUTES.grype_image}`,
       `Docker downloads the image (${IMAGE_SIZE}).`,
       containerDatabase(database)
-        ? "Grype's vulnerability database is already in .deployed-stack-sbom/grype-db/; a newer one is downloaded when it is out."
-        : `Grype downloads its vulnerability database into .deployed-stack-sbom/grype-db/: ${DATABASE_SIZE}. It stays for the next run.`,
+        ? `Grype's vulnerability database is already in ${shownFolder(database)}, shared by every repository here; a newer one is downloaded when it is out.`
+        : `Grype downloads its vulnerability database into ${shownFolder(database)}: ${DATABASE_SIZE}. It stays there for the next run, shared by every repository on this machine.`,
       "Each run gets one part's file, read-only, and that database folder. It gets no Docker socket, no repository and",
       "no credential, and runs as your own user. Nothing is installed; Docker keeps the image until you remove it",
       // Pulled by digest, the image has no tag: it is removed by its digest.
@@ -468,6 +551,23 @@ async function main(argv) {
   // The last run's files go: a part removed since must leave none. The comparison's folder holds the export too, so only now.
   const results = [];
   const findings = [];
+  if (docker) {
+    prepareDatabase(database);
+    // One Docker run at a time on the shared database: Grype replaces its schema folder on an update, under another run's scan (Codex, shared database round 3).
+    // The lock is inside the database folder, the one place the skill writes outside the repository (round 4); Grype replaces only `<schema>/` in it.
+    // A folder that cannot be written is said by its shown path, never Node's message with the full one (round 5).
+    const lock = (options) => {
+      try {
+        return takeLockIn(database, "grype-db", options);
+      } catch (error) {
+        return fail(`${plain(shownFolder(database))} cannot be written (${plain(String(error?.code ?? "an error"))}): Grype's database needs it.`);
+      }
+    };
+    if (lock({}) === null) {
+      process.stderr.write("Another run is using Grype's shared database: waiting for it to end (up to 30 minutes).\n");
+      if (lock({ waitMs: 30 * 60_000 }) === null) fail("Another run still holds Grype's shared database after 30 minutes. Run again when it ends.");
+    }
+  }
   const env = docker ? process.env : cleanEnv();
   for (const unit of units) {
     if (!unit.file) {
@@ -534,7 +634,11 @@ async function main(argv) {
     });
     lines.push("", ...offer);
   }
-  if (version === null) lines.push("", "The database stays in .deployed-stack-sbom/grype-db/ for the next run. Delete the folder to remove it.");
+  if (version === null) {
+    lines.push("", `The database stays in ${shownFolder(database)} for the next run, shared by every repository on this machine. Delete the folder to remove it.`);
+    // Before 2026-12-10 each repository kept its own copy.
+    if (containerDatabase(path.join(root ?? "", ".deployed-stack-sbom", "grype-db"))) lines.push("An older copy, from before the database was shared, is in .deployed-stack-sbom/grype-db/: delete that folder to free about 3.5 GB.");
+  }
   else lines.push("", "Grype keeps its database in its own cache; the first run downloads it.");
   say(args.json, { ran: true, grype: version ?? ROUTES.grype_image, folder: outFolder, units: results, totals, offer }, lines);
   process.exitCode = results.some((result) => result.failed) ? 1 : 0;

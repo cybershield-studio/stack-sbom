@@ -17,6 +17,14 @@ repository. The next run reuses them and asks only what is still open, or
 what changed in the repository. It never reads a `.env` file or the
 value of an environment variable.
 
+**Start with one stack.** A first run finishes one deployed stack, your
+production one if the files show it, and shows you its result. It asks
+three things: which stack (it proposes one), where it runs, and how to
+check the file. It asks your yes before it runs anything on your hosts and
+before anything leaves your machine. Everything else starts from a
+default it tells you once, such as who builds each image. Afterwards it
+offers, once, to add another stack or refine this one.
+
 **Define your app instances.** An app instance is your view of one
 deployed stack: for example a container image on your EC2 instance plus
 your Vercel application. The skill lists the deployable units your files
@@ -27,7 +35,13 @@ split or merge, and you name what no file shows, such as the host. Each
 saved unit remembers the detected unit it came from. On later runs the
 skill says only what changed: a unit in no app instance yet (it asks once:
 add it, not now, or not mine), a unit that may be one you saved (it asks),
-or a saved unit whose file is gone (said once; nothing is removed). An image
+or a saved unit whose file is gone (said once; nothing is removed). It also
+says what it doubts, and still lists it: a Compose file that looks like one
+for tests or local development comes last, with the reason; Compose files
+that look like alternative ways to run one stack are named together, with
+what each one adds, and you are asked once which of them you run; a lockfile that may belong to a build's
+tooling, not your application, is said to be; and a Windows container is
+listed with no route, since Windows containers are not collected. An image
 on Amazon ECS is read with your own AWS profile, by fixed, read-only AWS CLI
 calls you approve: they say which image a task runs, or which one ECS starts
 next, and Syft reads that image from ECR with a token the AWS CLI gives for
@@ -104,7 +118,11 @@ Grype, or not at all. Grype runs here and sends nothing of yours: it
 downloads its vulnerability database (about 220 MB, 3.5 GB on disk once
 unpacked) and matches locally. The skill says so before you choose, when
 the database is not here yet, and asks before the download. Without Grype but with Docker, the skill offers to run
-Grype once from its publisher's image, pinned by digest, after you say yes.
+Grype once from its publisher's image, pinned by digest, after you say yes;
+its database is kept once for all your repositories, in
+`deployed-stack-sbom/grype-db/` in your cache folder (`~/Library/Caches` on
+a Mac, `~/.cache` on Linux), the one place the skill writes outside your
+repository's `.deployed-stack-sbom/`.
 For Grype or any other tool it writes a standard
 copy: one plain CycloneDX file for each part, with no `cybershield:*`
 property and no private value (`scripts/export.mjs`). The package list in
@@ -158,7 +176,10 @@ to the production branch.
 
 ## Requirements
 
-Node.js 24 or later. The scripts use Node's standard library only. To
+Node.js 24 or later. The scripts use Node's standard library, and one
+parser that travels inside the skill: `scripts/yaml.mjs` is the `yaml`
+package (ISC), bundled unchanged, to read Compose files as Docker reads
+them. Nothing is installed. To
 collect containers: [Syft](https://github.com/anchore/syft) 1.55.0 or newer
 on your machine, ssh to each host with your own configuration, and a login
 to each private registry the images come from. For the layer facts of an
