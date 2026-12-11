@@ -151,8 +151,10 @@ export function runOnHost(unit, script, complete, { checkAlias = true } = {}) {
 export function baseAtRevision(root, unit, revision) {
   if (typeof unit.dockerfile !== "string") return { why: "no Dockerfile saved for it" };
   if (!/^[0-9a-f]{7,40}$/.test(revision ?? "")) return { why: "the image names no commit it was built from (org.opencontainers.image.revision)" };
+  // A checkout behind the deploy is the common case, not a missing file: say which (owner's test run, 2026-12-10).
+  if (run("git", ["-C", root, "show", `${revision}:`]).status !== 0) return { why: `this checkout does not have commit ${revision.slice(0, 7)}, the one the image was built from: fetch it (git fetch), then collect again` };
   const shown = run("git", ["-C", root, "show", `${revision}:${unit.dockerfile}`]);
-  if (shown.status !== 0) return { why: "the Dockerfile is not in the repository at the commit the image names" };
+  if (shown.status !== 0) return { why: `${unit.dockerfile} is not in the repository at commit ${revision.slice(0, 7)}, the one the image was built from` };
   const { base, fromBuild, fromArgs } = readDockerfile(shown.stdout);
   if (!base || fromBuild.length > 0 || fromArgs || base.includes("$")) return { why: "the Dockerfile's base is set through a build argument", dockerfile: shown.stdout };
   return { base, dockerfile: shown.stdout };

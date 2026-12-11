@@ -416,8 +416,8 @@ export function pageOffer({ findings, coverage, token, address, file }) {
   if (coverage.compared * 2 < coverage.total) return { title: null, lines: [`${compares} Grype is the better check for this stack.`] };
   // Question 11's words: the ongoing match is the account's, never the free check's (Codex, report round 1).
   const lines = token
-    ? ["With AppSec Watch, the matches become a short list of remediation actions for each part of your stack, and the file is matched again each time new advisories arrive.", 'To upload it, tell your agent: "upload it".']
-    : ["With an AppSec Watch account, the matches become a short list of remediation actions for each part of your stack, and the file is matched again each time new advisories arrive. Without one:", FREE_CHECK_SENTENCE.replace("<address>", address).replace("<the full file>", file)];
+    ? ["With AppSec Watch, the file is matched again each time new advisories arrive; an email tells you when a later match needs a look; and the matches become remediation actions, by part of your stack.", 'To upload it, tell your agent: "upload it".']
+    : ["With an AppSec Watch account, the file is matched again each time new advisories arrive; an email tells you when a later match needs a look; and the matches become remediation actions, by part of your stack. Without one:", FREE_CHECK_SENTENCE.replace("<address>", address).replace("<the full file>", file)];
   return { title: `${count(findings, "finding")}. Where do you start?`, lines: [...lines, compares] };
 }
 

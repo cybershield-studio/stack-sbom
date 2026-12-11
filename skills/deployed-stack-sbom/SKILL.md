@@ -65,8 +65,11 @@ full of commands and tables looks risky, and people stop reading it.
    upload's yes. Put the questions of one step in one call. Give each 2 to
    4 choices, your proposal first, marked "(Recommended)", and give its
    basis in a few words in the choice's description. A free answer, such
-   as a host, goes in the tool's own "Other" entry. Without such a tool,
-   ask in a short numbered list, one line for each choice.
+   as a host, goes in the tool's own "Other" entry. Each question's header
+   names its stage, in the tool's 12 characters: `1 · Stack`, `1 · Host`,
+   `1 · Commit`, `2 · Approve`, `2 · Part B`, `3 · Check`, `4 · Upload`.
+   Without such a tool, ask in a short numbered list, one line for each
+   choice.
 2. **Keep each message short:** what happened, in one or two lines, then
    what you need from the person. Leave out command lists, tables, the
    full evidence for each proposal (its basis in a few words is enough),
@@ -150,9 +153,11 @@ A person who meets twenty questions before any result stops halfway.
    only when collection needs it, in the same call: for an application on
    a platform, the commit it serves now (from the platform's dashboard;
    never assume it; when the person says the platform deploys a branch on
-   each change, you may propose the newest commit of that branch this
-   checkout knows, but ask the person to confirm it on the dashboard: a
-   failed or later deploy changes it); for source run on a
+   each change, you may propose that branch's newest commit, read from
+   the remote with `git ls-remote origin refs/heads/<branch>` (it reads,
+   and writes nothing; this checkout can be behind the deploy), but ask
+   the person to confirm it on the dashboard: a failed or later deploy
+   changes it); for source run on a
    host, the commit checked out there; for an application `detect` found by
    its lockfiles alone, its folder; for a container on Amazon ECS, the AWS
    CLI profile, the region, and its CloudFormation stack, its cluster and
