@@ -111,7 +111,7 @@ function main(argv) {
   const instance = loadInstance(root, name);
   if (dryRun) {
     const list = instanceList(instance);
-    console.log(json ? JSON.stringify({ commands: list.text, hash: list.hash }, null, 2) : `${list.text}\n\nHash: ${list.hash}\nShow this list to the person. If they approve it, run again with --approved ${list.hash}.`);
+    console.log(json ? JSON.stringify({ commands: list.text, hash: list.hash }, null, 2) : `${list.text}\n\nHash: ${list.hash}\nAsk the person to approve this list (SKILL.md, "Make an SBOM of a deployed stack", step 7: a short summary, this list on request). If they approve it, run again with --approved ${list.hash}.`);
     return;
   }
   const list = approvedList(instance, approved);

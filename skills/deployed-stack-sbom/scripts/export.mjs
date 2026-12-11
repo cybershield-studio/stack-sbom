@@ -105,7 +105,7 @@ function qualifier(purl, key) {
 
 // ── Grype's distribution (moved from app_stack/compare/compare_grype.py) ──
 
-const GRYPE_DISTRO = { amazonlinux: "amazonlinux", amzn: "amazonlinux", debian: "debian", ubuntu: "ubuntu", alpine: "alpine" };
+const GRYPE_DISTRO = { amazonlinux: "amazonlinux", amzn: "amazonlinux", debian: "debian", ubuntu: "ubuntu", alpine: "alpine", rhel: "rhel", redhat: "rhel" };
 
 /** Grype's release: Alpine and Ubuntu by major.minor (3.24, 22.04), Debian and Amazon Linux by major (13, 2023). */
 const release = (distro, version) => {

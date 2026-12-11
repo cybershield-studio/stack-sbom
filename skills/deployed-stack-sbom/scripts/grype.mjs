@@ -602,7 +602,7 @@ async function main(argv) {
 
   const ran = results.filter((result) => result.findings !== undefined);
   const totals = countsOf(findings);
-  const lines = [...notes, `Grype ${version ?? "(container)"} on the standard copy: ${plain(path.relative(process.cwd(), outFolder) || ".")}/`];
+  const lines = [...notes, `Grype ${version ?? "(container)"} on the standard copy: ${plain(path.relative(root ?? process.cwd(), outFolder) || ".")}/`];
   for (const result of results) {
     const name = plain(redacted(result.name));
     if (result.skipped) lines.push(`  - ${name}: no file (${plain(result.skipped)})`);

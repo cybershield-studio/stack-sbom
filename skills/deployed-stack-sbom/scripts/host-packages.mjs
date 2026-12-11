@@ -197,12 +197,15 @@ const enc = (value) => encodeURIComponent(value);
 /** The `distro` qualifier's release: `VERSION_ID` (guide §6.4). */
 const distroOf = (os) => `${os.id}-${os.version_id}`;
 
+/** The purl namespace for an `os-release` ID where Syft writes another: a RHEL host is `pkg:rpm/redhat/…` (distribution plan §11). */
+const PURL_VENDOR = { rhel: "redhat" };
+
 /** One package's URL, as Syft and the builder write it. */
 export function purlOf(pkg, os) {
   if (pkg.type === "rpm") {
     // The builder's form: arch, then epoch when set and not 0, then distro.
     // The version percent-encoded as for deb and apk: rpm allows `^` and `~`, which a purl must escape (Codex, K4 round 7).
-    return `pkg:rpm/${os.id}/${enc(pkg.name)}@${enc(pkg.version)}?arch=${enc(pkg.arch ?? "")}${pkg.epoch ? `&epoch=${enc(pkg.epoch)}` : ""}&distro=${distroOf(os)}`;
+    return `pkg:rpm/${Object.hasOwn(PURL_VENDOR, os.id) ? PURL_VENDOR[os.id] : os.id}/${enc(pkg.name)}@${enc(pkg.version)}?arch=${enc(pkg.arch ?? "")}${pkg.epoch ? `&epoch=${enc(pkg.epoch)}` : ""}&distro=${distroOf(os)}`;
   }
   const vendor = pkg.type === "apk" ? "alpine" : os.id;
   let qualifiers = `arch=${enc(pkg.arch ?? "")}&distro=${distroOf(os)}`;

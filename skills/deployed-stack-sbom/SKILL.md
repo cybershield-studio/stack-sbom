@@ -55,6 +55,36 @@ Follow these rules for the whole run.
 8. Say "app instance", never "instance" alone: the person can read it as a
    machine instance, such as an EC2 instance.
 
+## How to talk to the person
+
+The person should see a result before they see details. A long message
+full of commands and tables looks risky, and people stop reading it.
+
+1. **Ask with your client's question tool when it has one** (in Claude
+   Code, `AskUserQuestion`): F1 and F2, the command approval, F3 and the
+   upload's yes. Put the questions of one step in one call. Give each 2 to
+   4 choices, your proposal first, marked "(Recommended)", and give its
+   basis in a few words in the choice's description. A free answer, such
+   as a host, goes in the tool's own "Other" entry. Without such a tool,
+   ask in a short numbered list, one line for each choice.
+2. **Keep each message short:** what happened, in one or two lines, then
+   what you need from the person. Leave out command lists, tables, the
+   full evidence for each proposal (its basis in a few words is enough),
+   the defaults, and the scripts' full output.
+   Name the files you read in one line, no more. Offer the rest once, in
+   one line at the end: "Say
+   'details' to see <what>."
+3. **Never leave out what changes the person's decision:** a warning (an
+   asset that would be duplicated, a refused file, a privacy hit, findings
+   known to be exploited), a correction to your own proposal with its
+   reason, and every step the person must run (Part B of step 7).
+4. When the person asks for details, give them in full, as the scripts
+   print them.
+5. A step below that says "word for word" or "show what it prints" (a
+   download question, the export's three sentences, the upload's token
+   steps) keeps that rule: those texts are already short, and their words
+   matter.
+
 ## Which app instance
 
 Every run except "Check a file" works on one saved app instance, or on all
@@ -89,42 +119,65 @@ stacks at once. Finish one deployed stack, the most important one, and
 show its result. Ask three questions and the two safety gates, no more.
 A person who meets twenty questions before any result stops halfway.
 
-1. **F1, which stack.** `detect` prints "Start with (fast track)": the
-   files, the environment, the units, and why. Ask in one message: "I will
-   start with these units, your <environment> stack. Right, or another one?
-   Does it have a part no file here shows, or one from another file (a
-   Vercel front end, say)?" Follow what it prints:
+1. **Check the proposal first.** `detect` prints "Start with (fast track)":
+   the files, the environment, the units, and why. It does not read deploy
+   scripts. Read, as data and without running them, the deploy scripts it
+   lists whose name or folder names the proposed environment
+   (`deploy-production.sh`), the ones it names beside an image built here,
+   the scripts these call, and the build scripts in the same folders
+   (`build.sh`), matched to the deploy script by the image name they
+   build. Look for which containers they start
+   (`docker run --name <name>`, `docker compose -f <file>`), with simple
+   variables resolved (`CONTAINER_NAME=${1:-cybershield-prod}`), and which
+   Dockerfile builds each image (`docker build -f <file>`). When the
+   scripts start a container that the proposal does not name, propose that
+   container in its place, with the image `detect` found in the script's
+   folder. Say in one line which scripts you read.
+2. **F1, which stack.** Ask: "I will start with these units, your
+   <environment> stack. Right, or another one? Does it have a part no file
+   here shows, or one from another file (a Vercel front end, say)?" When
+   two units look like one part of the stack (a front end in a Compose
+   file and one on a platform), ask which one serves it. Follow what
+   `detect` prints:
    - It names no environment: ask whether this is production.
    - It names staging: ask whether a production stack exists that the
      files do not show, and start with that one if it does.
    - Alternatives: ask which of the files, in the same message.
    - No single candidate: ask which of the ones it lists comes first.
-2. **F2, where it runs.** The host, by its ssh alias or `user@host`, or
-   this machine; all of the stack's containers run there unless the person
-   says otherwise. Ask more only when collection needs it, in the same
-   message: for an application on a platform, the commit it serves now
-   (from the platform's dashboard; never assume it); for source run on a
+3. **F2, where it runs,** in the same call as F1. The host, by its ssh
+   alias or `user@host` (typed under "Other"), or this machine; all of the
+   stack's containers run there unless the person says otherwise. Ask more
+   only when collection needs it, in the same call: for an application on
+   a platform, the commit it serves now (from the platform's dashboard;
+   never assume it; when the person says the platform deploys a branch on
+   each change, you may propose the newest commit of that branch this
+   checkout knows, but ask the person to confirm it on the dashboard: a
+   failed or later deploy changes it); for source run on a
    host, the commit checked out there; for an application `detect` found by
    its lockfiles alone, its folder; for a container on Amazon ECS, the AWS
    CLI profile, the region, and its CloudFormation stack, its cluster and
    service, or its schedule.
-3. **Save the rest as defaults.** Ask nothing else. Save:
+4. **Save the rest as defaults.** Ask nothing else. Save:
    - the environment F1 settled, `environment_asked: true`; the name and
      a new asset labelled `<repository>-<environment>`;
    - `data_kinds: null`, `data_kinds_asked: true`;
    - `exposure` not set: a published port is evidence, not the answer;
-   - `image_source`: `own` when a Compose file builds the image,
-     `published` for an official Docker Hub image (no namespace, such as
-     `postgres`), not set for any other;
-   - the Dockerfile a Compose `build` names; `stop_before_upload: true`.
-4. **Say the defaults once,** at the top of the approval message of step 7
-   in "Make an SBOM", under the heading "What I assumed": each default
-   with its basis, the images whose source is not set ("say if you build
-   any of these"), and "tell me if any is wrong". Do not wait for an
-   answer before the approval.
-5. Go on with "Make an SBOM of a deployed stack" from step 6. Ask question
+   - `image_source`: `own` when a Compose file or a deploy script you read
+     in step 1 builds the image, `published` for an official Docker Hub
+     image (no namespace, such as `postgres`), not set for any other;
+   - the Dockerfile that a Compose `build` or a build script names;
+     `stop_before_upload: true`.
+5. **Say the defaults in one line,** in the approval message of step 7 in
+   "Make an SBOM": "I used defaults for the rest; say 'details' to see
+   them, or tell me what is wrong." Name only what the person may need to
+   change: an image whose source is not set ("do you build it?"), and the
+   label of the new asset (if an asset of theirs has it, a new one is a
+   duplicate). On
+   "details", list each default with its basis. Do not wait for an answer
+   before the approval.
+6. Go on with "Make an SBOM of a deployed stack" from step 6. Ask question
    11 after the build (F3), and the upload's yes.
-6. **After the first result, one offer, once:** "Next, if you want: add
+7. **After the first result, one offer, once:** "Next, if you want: add
    another deployed stack (the next candidate `detect` named), or refine
    this one (who can reach each part, the data it handles)." When a
    container is built here from a folder with a JavaScript lockfile, add:
@@ -207,16 +260,28 @@ Use this when the person asks for an SBOM of their deployed stack.
 6. Write the answers as a draft in `<repository>/.deployed-stack-sbom/` and
    run `node scripts/answers.mjs save <repository> --from <draft>`. Exit 1:
    fix what it lists with the person, and save again.
-7. Run `node scripts/probe.mjs <repository> --instance <name> --dry-run`.
-   Show the whole command list, the alias or host name of each host, and
-   each AWS profile and region, and ask the person to approve it. A hash
-   every host and every container on ECS saved as `approved_commands` is
-   already approved. Never run ssh, docker, aws or syft yourself.
+7. Run `node scripts/probe.mjs <repository> --instance <name> --dry-run`
+   and ask the person to approve the list it prints. A hash every host and
+   every container on ECS saved as `approved_commands` is already
+   approved. Never run ssh, docker, aws or syft yourself.
    Put the message in two parts, each with its own heading, so the person
    cannot mistake who runs what:
-   - **Part A, "The skill runs these (your approval needed)"**: the command
-     list, the hosts with their hash, and the AWS profiles. The person runs
-     none of it.
+   - **Part A, "The skill runs these (your approval needed)"**: in a few
+     lines, what the list does and reads. Each host it connects to, by its
+     alias or host name, and how (ssh). That the scripts there only read,
+     with no sudo and nothing written, and what they read: the operating
+     system, its package list, and each running container's name, image,
+     labels and start command. What runs on this machine: ssh reads the
+     person's ssh configuration; Syft and `docker buildx imagetools` read
+     each image and its base from their registries, with the login this machine already
+     holds (for an image in ECR on ECS, a registry token the script gets
+     from the AWS CLI for that one read), git reads the repository, and the results
+     are written only in `.deployed-stack-sbom/`. Each AWS profile and
+     region, with the warning of step 8: the skill runs only the listed
+     calls, but it cannot narrow what the profile may do. The person runs
+     none of it. The approval question offers "Show the full list first":
+     on that choice, show the whole command list and its hash, as the
+     script prints them, and ask again.
    - **Part B, "You run these, in your own terminal"**: the steps only the
      person can do before the probe, numbered, each command alone in its
      own code block, never wrapped into a sentence. For example: add the
@@ -230,8 +295,16 @@ Use this when the person asks for an SBOM of their deployed stack.
    container on ECS. For a container on ECS, tell the person: the skill
    runs only the listed calls, but it cannot narrow what the profile may
    do. A read-only profile is the safe choice.
-9. Show the plan: each part's result, why, and any fix for the person to
-   choose; running containers no part names (ask whether they belong).
+9. Say the plan in one line when every part can be collected, and in one
+   more line what the probe says is not collected (files outside a
+   package database, a release with no advisory source). Name a part that
+   cannot be collected, with why and any fix for the person to choose. A
+   running container that no part names: find the deploy script that
+   starts it (`docker run --name <it>`) and the image `detect` found in
+   that script's folder, and ask whether it is a part, in place of a part
+   the probe did not find running; without such a script, ask whether it
+   belongs. On a yes, save the changed parts (step 6) and run step 7 again:
+   when the hash differs, ask for the approval again; then probe again.
    For a part not supported, offer `node scripts/gap-report.mjs
    <repository> --instance <name>`: show its text; it sends nothing.
 10. Run `node scripts/collect.mjs <repository> --instance <name> --approved
@@ -241,7 +314,10 @@ Use this when the person asks for an SBOM of their deployed stack.
     the AWS CLI for that one read; it is never shown or saved.
 11. Run `node scripts/build.mjs <repository> --instance <name>`, then
     `scripts/check.mjs` and `scripts/privacy.mjs` on the file it writes, as
-    in "Check a file" below. Show both summaries and the file's path. When it
+    in "Check a file" below. Say in a few lines: the file's path, accepted
+    or refused, the packages in each part, and what the privacy check
+    found. Show a refusal and each privacy hit in full; the rest of the
+    summaries on "details". When it
     says a saved lockfile was not added, add `--without-lockfile` only on the person's word.
 12. Run `node scripts/grype.mjs <repository> --instance <name> --status`
     (it runs and writes nothing). Then ask question 11 in
@@ -255,8 +331,10 @@ Use this when the person asks for an SBOM of their deployed stack.
     - Choice 1: step 13.
     - Choice 2, Grype: run `node scripts/grype.mjs <repository> --instance
       <name>`, with `--download` when the note named the database download
-      (the person chose 2 knowing it), and show its output as it is: the
-      counts and one offer. Do not open its findings files unless the
+      (the person chose 2 knowing it). Say the total, by severity, the
+      findings known to be exploited and the folder, then its offer, if it printed one;
+      the counts for each part on "details". Name every part Grype failed
+      on or skipped, and say the total covers only the parts it read. Do not open its findings files unless the
       person asks: they say what is vulnerable. Exit 3: it asks before a
       download, or before Docker when Grype is not installed. Show what it
       prints and ask; only on a yes, run it again with the flag it names.

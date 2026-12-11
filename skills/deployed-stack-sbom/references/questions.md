@@ -2,8 +2,9 @@
 
 Ask these only when the saved answers do not hold them. Run
 `node scripts/answers.mjs show <repository>` first: its "Still to ask" line
-names what is open. Ask one question at a time. Ask only what no file or
-command can measure.
+names what is open. Ask one question at a time, except where `SKILL.md`
+puts several in one call (F1 and F2). Ask only what no file or command can
+measure.
 
 The values in `code` are the only ones `scripts/answers.mjs` accepts. Put the
 person's answer into one of them. When no value fits, ask again; do not pick
@@ -13,7 +14,8 @@ the nearest one.
 
 A first run with no saved answers asks only these, then shows the result
 (`SKILL.md`, "The first run: the fast track"). Every other answer below is
-saved as a default and said once, under "What I assumed".
+saved as a default: the approval message says so in one line, and lists
+each default with its basis when the person asks.
 
 | # | Ask | Saves |
 |---|---|---|
@@ -22,7 +24,9 @@ saved as a default and said once, under "What I assumed".
 | F3 | Question 11, after the build | `standard_export` |
 
 The command approval (8b) and the upload's yes are safety gates: always
-asked.
+asked. Ask F1 and F2 in one call of the client's question tool when it has
+one, and each gate and F3 the same way (`SKILL.md`, "How to talk to the
+person").
 
 ## About the app instance
 
@@ -43,7 +47,7 @@ A skip changes nothing else in the run.
 ## About each part
 
 Run `node scripts/detect.mjs <repository>` and show its proposals, each with
-its basis: what in the files supports it. (The basis is not the
+its basis in a few words (the full evidence when the person asks): what in the files supports it. (The basis is not the
 `cybershield:evidence` a file states for a unit: that says how the unit's
 packages were read.) Then ask:
 
@@ -52,7 +56,7 @@ packages were read.) Then ask:
 | 5 | Is this right: these parts, each of this kind? Remove what does not run; add what is missing. | `host`, `container`, `application` | `instance.units`, each with a `name` and a `kind` |
 | 6 | Where does the stack run? Ask once: "these all run on one host: which?" A host: this machine, or which ssh alias or `user@host`? Ask a part alone only when it runs elsewhere: a container on Amazon ECS, or an application on a platform, or on a host where its source is cloned and run. | host: `{ "here": true }`, `{ "ssh_alias": "<alias>" }` or `{ "ssh_host": "<user@host>" }`; container: `{ "host": "<host unit name>" }`, or on ECS `{ "aws_ecs": { "profile", "region", and one target } }`; application: `{ "platform": "<name>" }`, or `{ "host": "<host unit name>" }` | `where` of each unit |
 | 7 | Which of these can a person on the internet send requests to? Ask once for the stack, with `detect`'s ports as evidence. The parts named are `internet`; the others stay unset unless the person says `host` or `internal`. Not asked of a host: its file says `host` (guide §6.4). Not asked in the fast track. | `internet`, `host` (the host itself), `internal` (only other parts reach it) | `exposure` of each unit |
-| 8 | Do you build any of these images? Ask once, listing only the images the defaults leave unset: `own` when a Compose file builds it and `published` for an official Docker Hub image (no namespace) are saved without asking. | `own`, `published` | `image_source` of each container |
+| 8 | Do you build any of these images? Ask once, listing only the images the defaults leave unset: `own` when a Compose file or a deploy script builds it and `published` for an official Docker Hub image (no namespace) are saved without asking. | `own`, `published` | `image_source` of each container |
 
 For a unit that came from a unit `detect` found, save that detected unit's
 key as its `detected` (`detect` prints it as `Key:`). A host the person
@@ -134,7 +138,7 @@ is often the person's own. Ask.
 
 | # | Ask | Values | In the draft |
 |---|---|---|---|
-| 8b | May the skill run these commands on each host? Show the whole list `scripts/probe.mjs --dry-run` prints. | the hash it prints, on a yes | `approved_commands` of each host the person approved it for |
+| 8b | May the skill run these commands on each host? Summarize the list `scripts/probe.mjs --dry-run` prints, as `SKILL.md` "Make an SBOM of a deployed stack", step 7, says, and show the whole list when the person asks. | the hash it prints, on a yes | `approved_commands` of each host the person approved it for |
 
 A list with another hash is a new list: ask again.
 
@@ -148,7 +152,7 @@ A list with another hash is a new list: ask again.
 ## After the build
 
 Question 11 is asked when the file is ready, after its check and its
-privacy check are shown (`SKILL.md` step 12). Ask it in these words:
+privacy check are shown (`SKILL.md` step 11). Ask it in these words:
 
 > The file is ready. Do you want it checked for known vulnerabilities?
 > 1. With AppSec Watch (recommended). With an account: it is uploaded,
