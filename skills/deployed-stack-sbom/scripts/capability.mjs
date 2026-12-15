@@ -35,6 +35,8 @@ export function containersOf(unit, host) {
   const all = Array.isArray(host?.containers) ? host.containers : [];
   // A saved Compose project keeps two projects on one host apart (Codex, K2b round 4).
   const containers = unit.compose_project ? all.filter((entry) => entry.project === unit.compose_project) : all;
+  // A saved Compose service is matched by that service only, never by a container's name (TA1 rule 6; review checklist, finding 10).
+  if (unit.compose_service) return containers.filter((entry) => entry.service === unit.compose_service);
   const byService = containers.filter((entry) => entry.service === unit.name);
   return byService.length > 0 ? byService : containers.filter((entry) => entry.name === unit.name);
 }
@@ -169,29 +171,122 @@ function hostCoverage(host) {
 }
 
 /**
+ * Whether the host's containers were listed (TA1 rule 5; review checklist,
+ * finding 1): a listing that failed is said as that, never read as "nothing
+ * runs". Null when the host was not probed: its own part says why.
+ */
+export function listingOf(host) {
+  if (!host?.probed) return null;
+  if (host.docker === "absent") return host.podman ? { listed: false, why: "Podman runs here, not Docker: the skill has no route for its containers yet, so which run was not read" } : { listed: true, count: 0, why: "Docker is not installed: no container runs in it" };
+  if (host.docker_without_sudo === false) return { listed: false, why: "docker is denied to this user, so the containers could not be listed: add the user to the docker group, then probe again" };
+  if (host.docker_running === false) return { listed: false, why: "Docker is not running, so no container could be listed" };
+  if (host.containers_listed !== true) return { listed: false, why: "the container listing (docker ps) failed, so which containers run is not known" };
+  return { listed: true, count: Array.isArray(host.containers) ? host.containers.length : 0 };
+}
+
+/**
+ * The running containers of one host as units (TA1 rule 5): one for each
+ * Compose project and service, however many replicas; one for each other
+ * container, by its name. Every project on the host belongs to its target.
+ */
+export function runningGroups(host) {
+  const groups = new Map();
+  for (const entry of Array.isArray(host?.containers) ? host.containers : []) {
+    const key = entry.service ? `${entry.project}\n${entry.service}` : `\n\n${entry.name}`;
+    const group = groups.get(key) ?? { project: entry.project || null, service: entry.service || null, name: entry.service || entry.name, replicas: 0 };
+    group.replicas += 1;
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
+/**
+ * What a plan leaves unsettled (TA1 rules 5 and 7): a host whose containers
+ * were not listed, a running container no unit names, a unit two Compose
+ * projects run. The person settles each before a collection (`collect.mjs`
+ * refuses until then; Codex, TA1 rounds 1 and 2). `declinable`, by `name`:
+ * what the person may leave not covered, one by one (`collect.mjs
+ * --not-covered <name>`): a container of an ECS task (rule 7), by
+ * `<unit>/<container>` with the name of the saved unit of that task, so two
+ * tasks' sidecars of one name stay apart (Codex, TA1 round 3); and a host's
+ * listing that failed, by the host's name. Never a running container on a
+ * host, since every project on the host belongs to its target (rule 5), and
+ * never a unit two projects run, which would be collected on a guess.
+ */
+export function unsettledOf(result) {
+  const parts = Array.isArray(result?.parts) ? result.parts : [];
+  return [
+    ...parts.filter((part) => part.listing?.listed === false).map((part) => ({ declinable: true, name: part.unit, line: `containers on ${part.unit}: not listed: ${part.listing.why}` })),
+    ...(Array.isArray(result?.unnamed) ? result.unnamed : []).map((container) => ({ declinable: Boolean(container.ecs), name: container.ecs ? `${container.ecs}/${container.name}` : container.name,
+      line: `running ${container.ecs ? `in the deployed task of ${container.ecs}` : `on ${container.host}${container.project ? `, Compose project ${container.project}` : ""}`} but not described: ${container.name}` })),
+    ...(Array.isArray(result?.ambiguous) ? result.ambiguous : []).map((entry) => ({ declinable: false, name: entry.unit, line: `${entry.unit} runs in ${entry.projects.length} Compose projects on ${entry.host}: which one it is is not saved` })),
+  ];
+}
+
+/** The ECS target of a unit, as stack.mjs keys it: units of one service, schedule or stack read one task definition. */
+const ecsGroupKey = (ecs) => JSON.stringify([ecs.profile, ecs.region, ecs.stack ?? null, ecs.cluster ?? null, ecs.service ?? null, ecs.schedule ?? null]);
+
+/**
  * The plan for an instance (design §5.15 step 3): each part's capability,
- * with, for a host, whether its packages are compared and what lies outside
- * its package database; and the running containers no part names.
+ * with, for a host, whether its packages are compared, what lies outside its
+ * package database, and whether its containers were listed; the running
+ * containers no part names, as units to offer (TA1 rule 5), on a host or in
+ * an ECS task (rule 7); and the parts two Compose projects run alike.
  */
 export function plan(instance, facts, routes) {
   const parts = instance.units.map((unit) => {
     const capability = capabilityOf(unit, instance, facts, routes);
-    if (unit.kind !== "host" || capability.result === "not supported") return capability;
+    if (unit.kind !== "host") return capability;
     const host = (facts.hosts ?? {})[unit.name];
-    return { ...capability, compared: hostCoverage(host), outside: host?.outside ?? null };
+    // An application run from source is asked about, never assumed absent: the host's listing cannot show it (TA1 rule 5).
+    const source = instance.units.some((other) => other.kind === "application" && other.where?.host === unit.name);
+    const listing = listingOf(host);
+    const extra = { ...(listing ? { listing } : {}), ask_source_application: !source };
+    if (capability.result === "not supported") return { ...capability, ...extra };
+    return { ...capability, compared: hostCoverage(host), outside: host?.outside ?? null, ...extra };
   });
+  const names = new Set(instance.units.map((unit) => unit.name));
   const unnamed = [];
+  const ambiguousParts = [];
   for (const host of instance.units.filter((unit) => unit.kind === "host")) {
-    const running = (facts.hosts ?? {})[host.name]?.containers ?? [];
+    const hostFacts = (facts.hosts ?? {})[host.name];
+    if (!listingOf(hostFacts)?.listed) continue;
     const named = instance.units.filter((unit) => unit.kind === "container" && unit.where?.host === host.name);
-    // Another Compose project's containers belong to another instance when the parts name their own project.
-    const projects = new Set(named.map((unit) => unit.compose_project).filter(Boolean));
-    for (const container of running) {
-      if (projects.size > 0 && !projects.has(container.project)) continue;
-      if (!named.some((unit) => unit.name === container.service || unit.name === container.name)) unnamed.push({ host: host.name, name: container.service || container.name });
+    const groups = runningGroups(hostFacts);
+    for (const unit of named) {
+      const projects = [...new Set(containersOf(unit, hostFacts).map((entry) => entry.project))];
+      if (projects.length > 1) ambiguousParts.push({ host: host.name, unit: unit.name, projects });
+    }
+    for (const group of groups) {
+      const covered = named.some((unit) => containersOf(unit, hostFacts).some((entry) => (group.service ? entry.service === group.service && entry.project === (group.project ?? "") : entry.name === group.name)));
+      if (covered) continue;
+      // The service's own name when it is free; else the project's name before it, so two projects' `web` are saved apart (rule 6).
+      const shared = groups.some((other) => other !== group && other.name === group.name);
+      const name = !shared && !names.has(group.name) ? group.name : group.project ? `${group.project}-${group.name}` : group.name;
+      unnamed.push({
+        host: host.name, name: group.name, project: group.project, replicas: group.replicas,
+        unit: { name, kind: "container", where: { host: host.name }, ...(group.project ? { compose_project: group.project } : {}), ...(group.service && name !== group.service ? { compose_service: group.service } : {}) },
+      });
+    }
+  }
+  // ECS (rule 7): the deployed task's containers, a sidecar the repository does not name included.
+  const ecsGroups = new Map();
+  for (const unit of instance.units.filter((each) => each.kind === "container" && each.where?.aws_ecs)) {
+    const key = ecsGroupKey(unit.where.aws_ecs);
+    ecsGroups.set(key, [...(ecsGroups.get(key) ?? []), unit]);
+  }
+  for (const units of ecsGroups.values()) {
+    const listed = units.map((unit) => facts.aws?.[unit.name]?.containers).find((value) => Array.isArray(value));
+    if (!listed) continue;
+    for (const container of listed) {
+      const covered = units.some((unit) => unit.where.aws_ecs.container === container || (!unit.where.aws_ecs.container && listed.length === 1));
+      if (covered) continue;
+      const { container: _container, ...base } = units[0].where.aws_ecs;
+      unnamed.push({ ecs: units[0].name, name: container, unit: { name: names.has(container) ? `${container}-container` : container, kind: "container", where: { aws_ecs: { ...base, container } } } });
     }
   }
   const syft = facts.local?.syft ?? null;
   const syftNewer = compareVersions(syft, routes.syft_tested) === 1;
-  return { parts, unnamed, syft: { found: syft, tested: routes.syft_tested, ...(syftNewer ? { note: routes.probes.syft_here.newer } : {}) } };
+  // `way`: installed, or downloaded by the skill (scripts/syft.mjs); absent in a probe record from before the download.
+  return { parts, unnamed, ambiguous: ambiguousParts, syft: { found: syft, tested: routes.syft_tested, ...(facts.local?.syft_way ? { way: facts.local.syft_way } : {}), ...(syftNewer ? { note: routes.probes.syft_here.newer } : {}) } };
 }

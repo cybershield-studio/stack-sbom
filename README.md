@@ -32,6 +32,10 @@ marketplace unless you turn them on.
 Node.js 24 or later, and Syft. ssh to your hosts for a host or its
 containers. An AppSec Watch account and token only to upload.
 
+## Changes
+
+See `CHANGELOG.md`.
+
 ## Licence
 
 Apache-2.0. See `LICENSE`.

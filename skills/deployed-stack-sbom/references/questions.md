@@ -3,7 +3,7 @@
 Ask these only when the saved answers do not hold them. Run
 `node scripts/answers.mjs show <repository>` first: its "Still to ask" line
 names what is open. Ask one question at a time, except where `SKILL.md`
-puts several in one call (F1 and F2). Ask only what no file or command can
+puts several in one call (F1). Ask only what no file or command can
 measure.
 
 The values in `code` are the only ones `scripts/answers.mjs` accepts. Put the
@@ -19,27 +19,27 @@ each default with its basis when the person asks.
 
 | # | Ask | Saves |
 |---|---|---|
-| F1 | Which stack first: `detect`'s "Start with" proposal, its environment, and any part no file here shows | the units, `environment`, `name`, `asset` |
-| F2 | Where it runs: the host (ssh alias, `user@host`, this machine), and only what collection needs: a platform application's live commit, the commit checked out for source on a host, the folder of an application found by its lockfiles alone, or ECS's profile, region and target | `where`, `commit`, `folder` |
+| F1 | The one thing the deployment target `detect` picks ("Fast path") needs, filled in from its clues. A Host: which host, by its ssh alias, `user@host`, or this machine. A Platform application: the commit it serves now, and its folder when `detect` does not know it. A Managed container on ECS: the AWS CLI profile, the region, and the service, schedule or stack. When `detect` picks none, also which deployment target first | the units, `where`, `commit`, `folder`; the `name`, `environment` and `asset` from `detect`'s proposal |
 | F3 | Question 11, after the build | `standard_export` |
 
-The command approval (8b) and the upload's yes are safety gates: always
-asked. Ask F1 and F2 in one call of the client's question tool when it has
-one, and each gate and F3 the same way (`SKILL.md`, "How to talk to the
-person").
+On a repository with one Compose file, F1 is one question: which host. The
+command approval (8b) and the upload's yes are safety gates: always asked.
+Ask F1 in one call of the client's question tool when it has one, and each
+gate and F3 the same way (`SKILL.md`, "How to talk to the person").
 
-## About the app instance
+## About the deployment target
 
-Ask these once the person has grouped the detected units into app
-instances (`SKILL.md`, "Define the app instances with the person"): ask
-them for each app instance, before the questions about its parts.
+A deployment target is one place the person deploys to, with everything
+that runs there (`SKILL.md`, "Which deployment target"). The fast track
+saves these as defaults; ask them for each deployment target only when the person refines it, before the
+questions about its parts.
 
 | # | Ask | Values | In the draft |
 |---|---|---|---|
 | 1 | Is this production, staging, or something else? **The person may skip it.** | `production`, `staging`, `development`, `other` | `instance.environment`; skipped: `null`, with `instance.environment_asked: true` |
 | 2 | Which kinds of data does it hold or handle, and where: here, or in a managed service? **The person may skip it.** | kind: `card_payments`, `personal_data`, `credentials`, `none`; where (for every kind but `none`): `here`, `managed_service` | `instance.data_kinds`, a list of `{ "kind", "where" }`; skipped: `null`, with `instance.data_kinds_asked: true` |
 | 3 | If they named any data: may the file say so, or only the saved answers? A file that says "holds personal data" also tells its reader where the value is. | yes or no | `instance.data_kinds_in_file` |
-| 4 | Which app instance is this? Its address, or a name. Two deployments of one repository are two app instances. | text | `instance.name`, and `instance.address` when they give one |
+| 4 | Its name. Propose `<repository>-<environment>-<what>`, lower case: `<environment>` left out when it is unset or `other`; `<what>` the host unit's name (never a private address), the platform, or the ECS service or schedule; at most 60 characters; unique in `stack.json` (`detect` prints the proposal). Two deployments of one repository are two deployment targets. | text | `instance.name`, and `instance.address` when they give one |
 
 A skipped question is not asked again on a later run unless the person asks.
 A skip changes nothing else in the run.
@@ -54,14 +54,14 @@ packages were read.) Then ask:
 | # | Ask | Values | In the draft |
 |---|---|---|---|
 | 5 | Is this right: these parts, each of this kind? Remove what does not run; add what is missing. | `host`, `container`, `application` | `instance.units`, each with a `name` and a `kind` |
-| 6 | Where does the stack run? Ask once: "these all run on one host: which?" A host: this machine, or which ssh alias or `user@host`? Ask a part alone only when it runs elsewhere: a container on Amazon ECS, or an application on a platform, or on a host where its source is cloned and run. | host: `{ "here": true }`, `{ "ssh_alias": "<alias>" }` or `{ "ssh_host": "<user@host>" }`; container: `{ "host": "<host unit name>" }`, or on ECS `{ "aws_ecs": { "profile", "region", and one target } }`; application: `{ "platform": "<name>" }`, or `{ "host": "<host unit name>" }` | `where` of each unit |
+| 6 | Where does the stack run? Ask once: "these all run on one host: which?" A host: this machine, or which ssh alias or `user@host`? Ask a part alone only when it runs elsewhere: a container on Amazon ECS, or an application on a platform, or on a host where its source is cloned and run. | host: `{ "here": true }`, `{ "ssh_alias": "<alias>" }` or `{ "ssh_host": "<user@host>" }`; container: `{ "host": "<host unit name>" }`, or on ECS `{ "aws_ecs": { "profile", "region", and the ECS service, schedule or stack } }`; application: `{ "platform": "<name>" }`, or `{ "host": "<host unit name>" }` | `where` of each unit |
 | 7 | Which of these can a person on the internet send requests to? Ask once for the stack, with `detect`'s ports as evidence. The parts named are `internet`; the others stay unset unless the person says `host` or `internal`. Not asked of a host: its file says `host` (guide §6.4). Not asked in the fast track. | `internet`, `host` (the host itself), `internal` (only other parts reach it) | `exposure` of each unit |
 | 8 | Do you build any of these images? Ask once, listing only the images the defaults leave unset: `own` when a Compose file or a deploy script builds it and `published` for an official Docker Hub image (no namespace) are saved without asking. | `own`, `published` | `image_source` of each container |
 
 For a unit that came from a unit `detect` found, save that detected unit's
 key as its `detected` (`detect` prints it as `Key:`). A host the person
 adds has none. `detect` then says on every run which detected unit is in
-which app instance, with no guess.
+which deployment target, with no guess.
 
 For an application, also save the folder `detect` names for it as its
 `folder` (`.` for the repository's root). The lockfile is looked for in
@@ -107,9 +107,9 @@ before saving that it is there if they commit that file. It never goes into
 the SBOM file.
 
 For a container on ECS (route J), ask for the AWS CLI profile on this
-machine and the region, and for one target: the CloudFormation `stack` that
-deploys it, or its `cluster` and `service`, or the EventBridge Scheduler
-`schedule` (in the default group) that starts it. When its task definition
+machine and the region, and for the ECS service, schedule or stack: the
+CloudFormation `stack` that deploys it, or its `cluster` and `service`, or
+the EventBridge Scheduler `schedule` (in the default group) that starts it. When its task definition
 has several containers, also ask which one, as `container`. For example:
 `{ "aws_ecs": { "profile": "readonly", "region": "us-east-1", "stack": "nightly-job" } }`.
 The skill never reads `~/.aws` and never signs in: the person signs in to
@@ -128,7 +128,20 @@ that file at the commit the image names.
 When one host runs two Compose projects with a service of the same name
 (staging and production on one machine), `probe.mjs` says it cannot tell
 which is this part. Ask which project it is, and save it as the
-container's `compose_project`.
+container's `compose_project`. Every project on the host belongs to its
+deployment target: save the other project's service as its own unit, named
+`<project>-<service>`, with its `compose_project` and its
+`compose_service`, as the plan proposes. A unit with a `compose_service`
+matches that service only.
+
+When the person declines a container of an ECS task, or leaves a host's
+failed container listing as it is (`SKILL.md` step 9), ask: "Remember
+this for the repeats?" On a yes, save the name the plan prints
+(`<unit>/<container>`, or the host's name) in the `not_covered` list of
+that unit: the ECS unit named before the `/`, or the host, while the
+probe that left it is current (the save checks it). Each run then
+says it as not covered. Never a running container on a host, or a unit
+two Compose projects run.
 
 For question 8, `detect` proposes `own` when a Compose file builds the image
 and `published` when it comes from Docker Hub. An image from another registry
@@ -146,7 +159,7 @@ A list with another hash is a new list: ask again.
 
 | # | Ask | Values | In the draft |
 |---|---|---|---|
-| 9 | A new asset in AppSec Watch, or an update of an existing one? Asked on the first run only. The person may say they do not know yet. For a new asset, propose the label `<repository name>-<environment>`, all lower case, for example `cybershieldstudio-staging` (owner, 2026-11-29); when the environment is `other` or skipped, propose `<repository name>-<app instance name>`, lower case. A label is one line of at most 60 characters, as AppSec Watch keeps it. | new, with a label; or an update, with the asset id and the AppSec Watch address it is at: https://cybershieldstudio.com, unless the person tests against another AppSec Watch (`APPSEC_WATCH_URL`, a setting for tests only; never ask a person to set it) | `instance.asset`: `{ "new": true, "label": "<label>" }` or `{ "id": "<asset id>", "watch_url": "<address>" }`, the address as `https://host`, no trailing slash |
+| 9 | A new asset in AppSec Watch, or an update of an existing one? Asked on the first run only. The person may say they do not know yet. For a new asset, propose the deployment target's name as its label (question 4), for example `shop-staging-web1`. A label is one line of at most 60 characters, as AppSec Watch keeps it. | new, with a label; or an update, with the asset id and the AppSec Watch address it is at: https://cybershieldstudio.com, unless the person tests against another AppSec Watch (`APPSEC_WATCH_URL`, a setting for tests only; never ask a person to set it) | `instance.asset`: `{ "new": true, "label": "<label>" }` or `{ "id": "<asset id>", "watch_url": "<address>" }`, the address as `https://host`, no trailing slash |
 | 10 | Stop and ask before each upload? Default yes. Ask only when the person wants uploads without a question, such as from a deploy script. | yes or no | `instance.stop_before_upload` |
 
 ## After the build
@@ -172,7 +185,7 @@ labels are "AppSec Watch at cybershieldstudio.com (Recommended)", "Here
 (locally), with Grype" and "Neither: show me the SBOM files"; each
 description is the rest of its choice's words.
 
-Before asking, run `node scripts/grype.mjs <repository> --instance <name>
+Before asking, run `node scripts/grype.mjs <repository> --target <name>
 --status`. When it prints a note (the text after `For choice 2:`), add
 the note under choice 2, word for word: it says what Grype would download here (its database, about 220 MB
 and 3.5 GB on disk, and its image when Grype runs in Docker), so the
@@ -194,10 +207,22 @@ The draft is `{ "instance": { … } }`, with the fields of the tables above.
 Write it in `<repository>/.deployed-stack-sbom/`. `save` refuses a value that
 is not in the lists, an address given as an ssh alias, a `ssh_host` with no dot, and any value that
 looks like a secret or a private address. It lists the problems; fix the
-draft and save again. A saved app instance keeps its `bom-ref` and its
+draft and save again. A saved deployment target keeps its `bom-ref` and its
 units' `bom-ref`s on every later save. Leave `bom_ref` out of the draft:
-`save` refuses a draft that holds one. An app instance is matched by its
-`name`, so keep the name the same on every run.
+`save` refuses a draft that holds one. A deployment target is matched by
+its `name`, so keep the name the same on every run.
+
+`save` also refuses a new deployment target, or a change of its units (a
+unit added, removed, or placed elsewhere), when its units are not on one
+deployment target: a host and what runs on it, one application on a
+platform, or the containers of one ECS service, schedule or stack. It lists
+the units by deployment target: save each of those deployment targets in
+its own draft, under its own name. It refuses a second
+deployment target on a place another saved one is on, and names the one to
+update. A deployment target saved before this rule that spans several still
+loads and runs,
+and a save that keeps its units passes: a commit, an approval hash, an
+asset id.
 
 On a later run, the draft needs only the new answers. A field it leaves out
 keeps its saved answer; a field set to `null` clears it. List every unit

@@ -30,7 +30,7 @@ import {
   unitKind,
 } from "./reader.mjs";
 import { findPrivate, privateKinds } from "./private-values.mjs";
-import { fail, onlyArgument, plain } from "./cli.mjs";
+import { counted, fail, onlyArgument, plain } from "./cli.mjs";
 
 const USAGE = "Usage: node scripts/check.mjs <file> [--json]";
 
@@ -140,7 +140,7 @@ function printText(out) {
   if (out.accepted) {
     lines.push("", `Components: ${out.components}   Packages: ${out.packages}   Not checked: ${out.notChecked}`, "", `Units (${out.units.length}):`);
     for (const unit of out.units) {
-      const facts = [unit.kind, unit.os ?? "no operating system named", unit.exposure ? `exposure ${unit.exposure}` : "no exposure named", unit.notCollected && unit.packages === 0 ? "not collected" : `${unit.packages} packages`];
+      const facts = [unit.kind, unit.os ?? "no operating system named", unit.exposure ? `exposure ${unit.exposure}` : "no exposure named", unit.notCollected && unit.packages === 0 ? "not collected" : counted(unit.packages, "package")];
       if (unit.notChecked > 0) facts.push(`${unit.notChecked} not checked`);
       if (unit.notCollected) facts.push(`not collected (${unit.notCollected.code})${unit.notCollected.reason ? `: ${unit.notCollected.reason}` : ""}`);
       else if (unit.evidence === "declared" || unit.evidence === "built") facts.push(`read from ${unit.evidence === "declared" ? "the repository" : "the build"}, not from what runs`);

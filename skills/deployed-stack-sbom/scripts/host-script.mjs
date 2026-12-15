@@ -80,8 +80,8 @@ done
 `;
 
 /** The commands run on this machine, as the list the person approves names them. */
-export const LOCAL_COMMANDS = ["node scripts/detect.mjs <repository> --json (reads the repository's files)", "syft version", "ssh -G <alias>, and ssh -G <a random name> to tell a Host entry from a wildcard, for a host named by an alias (read your ssh configuration; connect nowhere)", "ssh -o BatchMode=yes -o ConnectTimeout=10 <alias or [user@]host> sh -s, with each script below", "sh -s with each script below, for a host that is this machine",
-  "syft scan registry:<image>@<digest> --platform <os/arch> -q -o cyclonedx-json=<file in .deployed-stack-sbom/parts/> (and -o syft-json=<file there> for an image you build: its history and layers), for each container to collect (reads the image from its registry with the login this machine holds)",
+export const LOCAL_COMMANDS = ["node scripts/detect.mjs <repository> --json (reads the repository's files)", "syft version (the installed Syft, if there is one)", "node scripts/syft.mjs --download, only when no Syft is here at the tested version and only after its own yes: an https download of the pinned Syft release archive for this machine, checked against its SHA-256, then tar -xzf to unpack only the syft program into deployed-stack-sbom/syft/<version>/ in your cache folder", "ssh -G <alias>, and ssh -G <a random name> to tell a Host entry from a wildcard, for a host named by an alias (read your ssh configuration; connect nowhere)", "ssh -o BatchMode=yes -o ConnectTimeout=10 <alias or [user@]host> sh -s, with each script below", "sh -s with each script below, for a host that is this machine",
+  "syft scan registry:<image>@<digest> --platform <os/arch> -q -o cyclonedx-json=<file in .deployed-stack-sbom/parts/> (and -o syft-json=<file there> for an image you build: its history and layers), for each container to collect (reads the image from its registry with the login this machine holds). The installed Syft, or the copy the skill downloaded with your yes to deployed-stack-sbom/syft/<version>/ in your cache folder, checked against its pinned SHA-256 before each use",
   "git show <revision>:<Dockerfile> in the repository, for each image you build, to read the base it was built on and its steps",
   "docker buildx imagetools inspect <base> --format '{{json .Image}}', for each image you build: whether its base has ONBUILD steps (reads the base's config from its registry; pulls nothing)",
   "git config --get remote.origin.url in the repository, to compare with each image's source label",
@@ -97,7 +97,7 @@ export const LOCAL_COMMANDS = ["node scripts/detect.mjs <repository> --json (rea
  * hash, it had before route J.
  *
  * @param hosts the hosts it will reach: each one's alias or `[user@]host`, or "this machine"
- * @param aws the AWS targets it will read: each one's profile and region (`awsLabel`)
+ * @param aws the AWS targets it will read: each one's profile and region, and its stack, service or schedule (`awsLabel`)
  */
 export function commandList(hosts = [], aws = []) {
   const reached = [...new Set(hosts)].sort();
@@ -114,7 +114,7 @@ export function commandList(hosts = [], aws = []) {
     "",
     "On each host, to collect its own packages (read-only, no sudo, nothing written):", ...HOST_PACKAGES_SCRIPT.trimEnd().split("\n").map((line) => `  ${line}`),
     ...(profiles.length > 0 ? ["", "With each AWS profile, for a container on ECS (describe, get and list calls only; nothing changed in AWS):", ...AWS_COMMANDS.map((line) => `  ${line}`),
-      "  syft scan registry:<image>@<digest> --platform <os/arch> -q -o cyclonedx-json=<file in .deployed-stack-sbom/parts/> -o syft-json=<file there>, with the registry token in its environment for an image in ECR"] : []),
+      "  syft scan registry:<image>@<digest> --platform <os/arch> -q -o cyclonedx-json=<file in .deployed-stack-sbom/parts/> -o syft-json=<file there>, with the registry token in its environment for an image in ECR (the installed Syft, or the downloaded copy)"] : []),
   ].join("\n");
   return { text, hash: createHash("sha256").update(text).digest("hex") };
 }

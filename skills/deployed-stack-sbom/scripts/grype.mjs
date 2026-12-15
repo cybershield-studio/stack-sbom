@@ -3,8 +3,8 @@
  * Grype on the standard copy, here, when the person picks it (export design
  * §5a.2, §5a.3; slice X3).
  *
- *   node scripts/grype.mjs <repository> --instance <name> --status [--json]
- *   node scripts/grype.mjs <repository> --instance <name> [--names keep|neutral] [--download] [--docker] [--json]
+ *   node scripts/grype.mjs <repository> --target <name> --status [--json]
+ *   node scripts/grype.mjs <repository> --target <name> [--names keep|neutral] [--download] [--docker] [--json]
  *   node scripts/grype.mjs --file <inventory.cdx.json> --out <folder> [--json]
  *
  * - `--status` runs nothing and writes nothing. It says, before question 11
@@ -63,15 +63,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_BYTES, coverageRows, notCheckedRows, readAssetInventory, shrinkInventory } from "./reader.mjs";
 import { compareVersions } from "./capability.mjs";
-import { fail, plain, redacted } from "./cli.mjs";
+import { counted, fail, plain, redacted } from "./cli.mjs";
 import { folderInside, takeLockIn, writeInside } from "./files.mjs";
 import { ownFolder } from "./export.mjs";
 import { findToken } from "./token.mjs";
 import { reportHtml } from "./grype-report.mjs";
+import { skillCache } from "./syft.mjs";
+import { targetArgs } from "./cli.mjs";
 
 const USAGE = [
-  "Usage: node scripts/grype.mjs <repository> --instance <name> --status [--json]",
-  "       node scripts/grype.mjs <repository> --instance <name> [--names keep|neutral] [--download] [--docker] [--json]",
+  "Usage: node scripts/grype.mjs <repository> --target <name> --status [--json]",
+  "       node scripts/grype.mjs <repository> --target <name> [--names keep|neutral] [--download] [--docker] [--json]",
   "       node scripts/grype.mjs --file <inventory.cdx.json> --out <folder> [--json]",
 ].join("\n");
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -208,11 +210,7 @@ export function localDatabase() {
  * @param {string} [home]
  */
 export function sharedDatabaseFolder(env = process.env, platform = process.platform, home = homedir()) {
-  const cache = env.XDG_CACHE_HOME && path.isAbsolute(env.XDG_CACHE_HOME) ? env.XDG_CACHE_HOME
-    : platform === "darwin" ? path.join(home, "Library", "Caches")
-      : platform === "win32" ? (env.LOCALAPPDATA || path.join(home, "AppData", "Local"))
-        : path.join(home, ".cache");
-  return path.join(cache, "deployed-stack-sbom", "grype-db");
+  return path.join(skillCache(env, platform, home), "grype-db");
 }
 
 /** The folder as the person reads it: their home as `~`, so no user name is printed, and any value the privacy check flags hidden (Codex, shared database round 2). */
@@ -397,7 +395,7 @@ export function coverageOf(text) {
 export function offerLines({ findings, parts, coverage, token, address, file, upload }) {
   const lines = [`Grype listed ${count(findings, "finding")} in ${count(parts, "part")}.`];
   if (!coverage) return lines;
-  const compares = `AppSec Watch compares ${coverage.compared} of the ${coverage.total} packages in this file.`;
+  const compares = `AppSec Watch compares ${coverage.compared} of the ${counted(coverage.total, "package")} in this file.`;
   if (coverage.compared * 2 < coverage.total) return [...lines, `${compares} Grype is the better check for this stack.`];
   if (token) lines.push(`AppSec Watch can keep this file checked: uploaded, it is matched again each time new advisories arrive. With the person's yes: ${upload}`);
   else lines.push(FREE_CHECK_SENTENCE.replace("<address>", address).replace("<the full file>", file));
@@ -412,7 +410,7 @@ export function offerLines({ findings, parts, coverage, token, address, file, up
  */
 export function pageOffer({ findings, coverage, token, address, file }) {
   if (!coverage) return { title: null, lines: [] };
-  const compares = `AppSec Watch compares ${coverage.compared} of the ${coverage.total} packages in this file.`;
+  const compares = `AppSec Watch compares ${coverage.compared} of the ${counted(coverage.total, "package")} in this file.`;
   if (coverage.compared * 2 < coverage.total) return { title: null, lines: [`${compares} Grype is the better check for this stack.`] };
   // Question 11's words: the ongoing match is the account's, never the free check's (Codex, report round 1).
   const lines = token
@@ -508,7 +506,7 @@ async function main(argv) {
       `Grype has no vulnerability database here yet. The first run downloads it into Grype's own cache: ${DATABASE_SIZE}.`,
       "Later runs download a newer one when it is out.",
       "",
-      "Ask the person. On their yes, run: node scripts/grype.mjs <repository> --instance <name> --download",
+      "Ask the person. On their yes, run: node scripts/grype.mjs <repository> --target <name> --download",
     ]);
     process.exitCode = 3;
     return;
@@ -567,7 +565,7 @@ async function main(argv) {
       `(docker image rm ${ROUTES.grype_image.replace(/:[^@]+@/, "@")}). The commands, one for each part:`,
       ...commands.map(({ command }) => `  ${shown(command)}`),
       "",
-      "Ask the person. On their yes, run: node scripts/grype.mjs <repository> --instance <name> --docker",
+      "Ask the person. On their yes, run: node scripts/grype.mjs <repository> --target <name> --docker",
     ];
     say(args.json, { ran: false, ask: "docker", image: ROUTES.grype_image, commands: commands.map(({ command }) => shown(command)) }, lines);
     process.exitCode = 3;
@@ -659,7 +657,7 @@ async function main(argv) {
       token: findToken(watch).token !== "",
       address: freeCheckAddress(watch),
       file: path.relative(root, fullFile),
-      upload: `node scripts/upload.mjs <repository> --instance ${quote(instance.name)} --yes`,
+      upload: `node scripts/upload.mjs <repository> --target ${quote(instance.name)} --yes`,
     });
     lines.push("", ...offer);
     page = pageOffer({ findings: totals.findings, coverage, token: findToken(watch).token !== "", address: freeCheckAddress(watch), file: path.relative(root, fullFile) });
@@ -691,4 +689,4 @@ function countLine(counts) {
 }
 
 // Run as a command; imported (by the tests), it only gives its functions.
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main(process.argv.slice(2));
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main(targetArgs(process.argv.slice(2), USAGE));

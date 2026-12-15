@@ -3,7 +3,7 @@
  * The gap report (skill design §5.16): what the skill could not collect, in
  * coarse categories only, for the person to read and send, or not.
  *
- *   node scripts/gap-report.mjs <repository> --instance <name> [--json]
+ *   node scripts/gap-report.mjs <repository> --target <name> [--json]
  *
  * Reads the last probe record (`scripts/probe.mjs`). Writes the report to
  * `<repository>/.deployed-stack-sbom/gap-report.txt` and prints it, with a
@@ -26,8 +26,9 @@ import path from "node:path";
 import { privateKinds } from "./private-values.mjs";
 import { fail, onlyArgument, plain } from "./cli.mjs";
 import { loadInstance, recordName } from "./session.mjs";
+import { targetArgs } from "./cli.mjs";
 
-const USAGE = "Usage: node scripts/gap-report.mjs <repository> --instance <name> [--json]";
+const USAGE = "Usage: node scripts/gap-report.mjs <repository> --target <name> [--json]";
 const FOLDER = ".deployed-stack-sbom";
 /** Where a report goes while only testers use the skill (design §5.16). */
 const RECIPIENT = "support@cybershieldstudio.com";
@@ -44,7 +45,7 @@ function reportLines(record) {
   const lines = [
     "deployed-stack-sbom gap report",
     "",
-    `This machine: ${facts.local?.platform ?? "unknown"}; Syft ${facts.local?.syft ?? "not found"} (tested ${plan.syft?.tested ?? "?"})`,
+    `This machine: ${facts.local?.platform ?? "unknown"}; Syft ${facts.local?.syft ?? "not found"}${facts.local?.syft_way === "downloaded" ? ", downloaded by the skill" : ""} (tested ${plan.syft?.tested ?? "?"})`,
     `Command list: ${String(record.hash ?? "").slice(0, 12)}`,
   ];
   const hostIndex = new Map();
@@ -63,7 +64,7 @@ function reportLines(record) {
     if (part.code) lines.push(`  code: ${part.code}`);
     // A container on ECS (route J): yes or no for each AWS probe, never a profile, a name or an id.
     const aws = facts.aws?.[part.unit];
-    if (aws) lines.push(`  aws: CLI here ${aws.aws_cli ?? "not read"}, signed in ${aws.signed_in ?? "not read"}, target read ${aws.target_read ?? "not read"}, image digest ${aws.image_digest ?? "not read"}`);
+    if (aws) lines.push(`  aws: CLI here ${aws.aws_cli ?? "not read"}, signed in ${aws.signed_in ?? "not read"}, ECS service, schedule or stack read ${aws.target_read ?? "not read"}, image digest ${aws.image_digest ?? "not read"}`);
     const host = part.kind === "host" ? facts.hosts?.[part.unit] : null;
     if (host) {
       lines.push(`  host: ${hostLabel(part.unit)}, ${release(host.os)}, package database ${host.package_manager ?? "none found"}`);
@@ -101,7 +102,7 @@ function main(argv) {
   try {
     record = JSON.parse(readFileSync(recordFile, "utf8"));
   } catch {
-    fail("No probe record for this instance: run scripts/probe.mjs first.");
+    fail("No probe record for this deployment target: run scripts/probe.mjs first.");
   }
   if (record.parts !== partsKey(instance)) fail("The saved parts changed since the last probe: run scripts/probe.mjs again first.");
   const { lines, count } = reportLines(record);
@@ -125,4 +126,4 @@ function main(argv) {
   else console.log(`${text}\nWritten to ${path.relative(root, target)}. Nothing was sent.\nTo send it, open this link; your mail program shows the text first:\n${mailto}`);
 }
 
-main(process.argv.slice(2));
+main(targetArgs(process.argv.slice(2), USAGE));

@@ -3,7 +3,7 @@
  * Upload the built file to AppSec Watch (skill design §5.12; AppSec Watch
  * design §20.5, `POST /api/appsec/v1/assets/upload`).
  *
- *   node scripts/upload.mjs <repository> --instance <name> --yes [--privacy-reviewed] [--allow-missing] [--use-saved-asset] [--json]
+ *   node scripts/upload.mjs <repository> --target <name> --yes [--privacy-reviewed] [--allow-missing] [--use-saved-asset] [--json]
  *
  * - The token comes from `APPSEC_WATCH_TOKEN` in the environment, else from
  *   the system's secret store, under this address (`token.mjs`, K18); never
@@ -50,8 +50,9 @@ import { findPrivate } from "./private-values.mjs";
 import { readAssetInventory } from "./reader.mjs";
 import { findToken, storeCommand } from "./token.mjs";
 import { DEFAULT_WATCH_URL, fail, freeCheckAddress, loadInstance, onlyArgument, plain, recordName, redacted, instanceHash, isWatchAddress, watchAddress } from "./session.mjs";
+import { counted, targetArgs } from "./cli.mjs";
 
-const USAGE = "Usage: node scripts/upload.mjs <repository> --instance <name> --yes [--privacy-reviewed] [--allow-missing] [--use-saved-asset] [--json]";
+const USAGE = "Usage: node scripts/upload.mjs <repository> --target <name> --yes [--privacy-reviewed] [--allow-missing] [--use-saved-asset] [--json]";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** The server scans in the request, for up to 300 seconds (AppSec Watch design §20.5). */
 const TIMEOUT_MS = 330_000;
@@ -75,7 +76,7 @@ function withoutToken(watch, file, name) {
         "     Then upload again. Where the upload runs without you (a deploy, CI), set APPSEC_WATCH_TOKEN there instead."]
       : ["     Set APPSEC_WATCH_TOKEN in the shell that runs the upload (not in this chat), then upload again."]),
     "  3. Use it with another tool, such as Grype or Dependency-Track: make the standard copy, one plain CycloneDX file for each part,",
-    `     with no cybershield:* property and no private value: node scripts/export.mjs <repository> --instance ${plain(name)}`,
+    `     with no cybershield:* property and no private value: node scripts/export.mjs <repository> --target ${plain(name)}`,
   ].join("\n");
 }
 
@@ -129,7 +130,7 @@ async function main(argv) {
   try {
     text = readFileSync(file, "utf8");
   } catch {
-    fail("No built file for this instance: run scripts/build.mjs first.");
+    fail("No built file for this deployment target: run scripts/build.mjs first.");
   }
   // One read: the text that is hashed, checked and sent is the same (Codex, K5 round 2).
   let document = null;
@@ -144,6 +145,7 @@ async function main(argv) {
   const current = collection && built && probe && typeof collection.id === "string"
     && collection.parts === partsKey(instance) && built.collection === collection.id
     && collection.probe_at === probe.at && probe.parts === partsKey(instance)
+    // The answers include the saved declines: a file built under one is not uploaded once it changes (Codex, saved decline rounds 1 to 3).
     && built.answers === answersKey(instance)
     && built.sha256 === createHash("sha256").update(text).digest("hex");
   if (!current) fail("The built file is not the one of the latest probe, collection and answers, or it changed since: run scripts/probe.mjs, collect.mjs and build.mjs again first.");
@@ -176,7 +178,7 @@ async function main(argv) {
   if (existsSync(uploadsFile) && !(recorded && recorded.instance === instance.name && typeof recorded.asset_id === "string"
     && Array.isArray(recorded.units_with_packages) && recorded.units_with_packages.every((ref) => typeof ref === "string")
     && (recorded.watch_url === undefined || isWatchAddress(recorded.watch_url)))) {
-    fail(`${path.relative(root, uploadsFile)} cannot be read as this instance's last upload. Fix or move it; nothing was sent.`);
+    fail(`${path.relative(root, uploadsFile)} cannot be read as this deployment target's last upload. Fix or move it; nothing was sent.`);
   }
   // The last upload counts only at its own address; a record from before K13 counts as before.
   const last = recorded && (recorded.watch_url === undefined || recorded.watch_url === watch) ? recorded : null;
@@ -329,22 +331,32 @@ async function main(argv) {
     const scan = answer?.scan ?? null;
     say({ sent: true, status: "accepted", created: response.status === 201, asset: { id: asset.id ?? null, label: asset.label ?? null }, summary: answer?.summary ?? null, scan, warning_count: answer?.warning_count ?? 0, link },
       (shown) => [`Accepted${shown.created ? ", as a new asset" : ""}: ${plain(shown.asset.label ?? "the asset")}.`,
-        shown.summary ? `  ${plain(shown.summary.packages)} packages in ${plain(shown.summary.units)} units; ${plain(shown.summary.not_checked)} not checked.` : null,
+        shown.summary ? `  ${counted(shown.summary.packages, "package")} in ${counted(shown.summary.units, "unit")}; ${plain(shown.summary.not_checked)} not checked.` : null,
         shown.scan?.status ? `  The advisory scan: ${plain(shown.scan.status)}${shown.scan.counts && typeof shown.scan.counts === "object" ? `: ${countsText(shown.scan.counts)}` : ""}.` : null,
         shown.link ? `  See it: ${plain(shown.link)}` : null,
-        answerSaved ? null : "  The asset's id could not be saved in stack.json, or the saved answers changed during the upload. Ask the person whether to save it as the instance's asset with answers.mjs."].filter(Boolean).join("\n"));
+        answerSaved ? null : "  The asset's id could not be saved in stack.json, or the saved answers changed during the upload. Ask the person whether to save it as the deployment target's asset with answers.mjs."].filter(Boolean).join("\n"));
     return;
   }
   const error = answer?.error ?? {};
   const assets = [...(Array.isArray(error.assets) ? error.assets : []), ...(Array.isArray(error.points_at) ? error.points_at : []), ...(error.asset ? [error.asset] : [])];
-  say({ sent: true, status: response.status, code: error.code ?? null, message: error.message ?? null, assets: assets.map((entry) => entry?.label ?? null) },
+  // An update to an asset this account does not have: removed in AppSec Watch, a wrong saved id, or another account's token.
+  // Only the person knows which, so the script never makes a new asset in its place.
+  const gone = response.status === 404 && error.code === "asset_not_found" && query.get("is_new_asset") === "false" ? assetId : null;
+  say({ sent: true, status: response.status, code: error.code ?? null, message: error.message ?? null, assets: assets.map((entry) => entry?.label ?? null), ...(gone ? { asset_id: gone, record: path.relative(root, uploadsFile) } : {}) },
     (shown) => [`Refused (${shown.status}${shown.code ? `, ${plain(shown.code)}` : ""}): ${plain(shown.message ?? "AppSec Watch gave no reason.")}`,
       ...(shown.assets.length > 0 ? [`  Assets it names: ${shown.assets.map((label) => plain(label ?? "?")).join(", ")}`] : []),
       shown.code === "same_source_key" || shown.code === "source_mismatch" ? "  Ask the person which asset this file is, and save that answer. This script never forces it." : null,
+      gone ? [`  The asset ${plain(shown.asset_id)} is not in this AppSec Watch account: it was removed there, the saved id is wrong, or the token is another account's. Ask the person which.`,
+        `  - Removed, and this deployment target is to be a new asset: move ${plain(shown.record)} out of uploads/ if it is there, save a new asset answer (question 9 of references/questions.md), then upload again.`,
+        "  - A wrong id: save the right asset id as the asset answer (question 9 of references/questions.md), then upload again with --use-saved-asset.",
+        tokenSource === "keychain"
+          ? `  - Another account's token: store the right account's token for ${plain(watch)}, then upload again: ${storeCommand(watch)}`
+          : "  - Another account's token: the token in APPSEC_WATCH_TOKEN is used first. Set it to the right account's token, then upload again.",
+        "  This script never makes a new asset by itself."].join("\n") : null,
       shown.code === "unauthorized" ? (tokenSource === "keychain"
         ? `  The token stored for ${plain(watch)} was refused. It was not printed. Make a new one and store it again: ${storeCommand(watch)}`
         : "  The token in APPSEC_WATCH_TOKEN was refused. It was not printed.") : null].filter(Boolean).join("\n"));
   process.exitCode = 1;
 }
 
-await main(process.argv.slice(2));
+await main(targetArgs(process.argv.slice(2), USAGE));

@@ -4,7 +4,7 @@
  * K8): probe, collect, build, check, the privacy check and the upload, from
  * the saved answers, with no question asked.
  *
- *   node scripts/repeat.mjs <repository> --instance <name> [--approved <hash>] [--commit <unit>=<commit>]… [--json]
+ *   node scripts/repeat.mjs <repository> --target <name> [--approved <hash>] [--commit <unit>=<commit>]… [--json]
  *   node scripts/repeat.mjs <repository> --all [--approved <hash>] [--json]
  *
  * - `--all` repeats every saved app instance, one after the other (K13).
@@ -13,8 +13,8 @@
  * - Two repeats of one instance never run at once: the second stops and
  *   says so. Repeats of different instances may run together; their files
  *   are apart, and stack.json is saved under a lock.
- * - The command list must be the one the person approved: the hash every
- *   host saved as `approved_commands`. `--approved` counts only for an
+ * - The command list must be the one the person approved: the hash a host
+ *   or a container on ECS saved as `approved_commands`. `--approved` counts only for an
  *   instance with no host, which has nowhere to save it; it never stands in
  *   for a host's own approval (Codex, K8 round 1). A new version of the
  *   skill with another list stops here, so the person reads the new list
@@ -46,15 +46,16 @@ import path from "node:path";
 import { fail, onlyArgument, instanceHash, instanceList, instanceNames, listSaved, loadInstance, plain, recordName } from "./session.mjs";
 import { FOLDER, takeLock, writeInside } from "./files.mjs";
 import { clearExport } from "./export.mjs";
+import { targetArgs } from "./cli.mjs";
 
-const USAGE = "Usage: node scripts/repeat.mjs <repository> --instance <name> [--approved <hash>] [--commit <unit>=<commit>]... [--json]\n       node scripts/repeat.mjs <repository> --all [--approved <hash>] [--json]";
+const USAGE = "Usage: node scripts/repeat.mjs <repository> --target <name> [--approved <hash>] [--commit <unit>=<commit>]... [--json]\n       node scripts/repeat.mjs <repository> --all [--approved <hash>] [--json]";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const COMMIT = /^[0-9a-f]{7,40}$/;
 
 /** One script of the skill, its exit code and what it printed. */
 function step(script, args, timeout = 30 * 60 * 1000) {
   const result = spawnSync(process.execPath, [path.join(HERE, script), ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout });
-  return { status: result.status ?? 2, output: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };
+  return { status: result.status ?? 2, stdout: result.stdout ?? "", output: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };
 }
 
 function parse(argv) {
@@ -91,9 +92,9 @@ function parse(argv) {
 /** Every saved instance, each in a run of its own: what one does cannot change how the next one runs. */
 function repeatAll(root, approved, json) {
   const names = instanceNames(root);
-  if (names.length === 0) fail(`No saved app instance in ${FOLDER}/stack.json: run the skill with the person first.`);
+  if (names.length === 0) fail(`No saved deployment target in ${FOLDER}/stack.json: run the skill with the person first.`);
   // "All" must be all: an entry with no name would be left out and the run still say done (Codex, K13 round 3).
-  if (names.includes(null)) fail(`An app instance in ${FOLDER}/stack.json has no name: run scripts/answers.mjs show, and fix it with the person. Nothing was run.`);
+  if (names.includes(null)) fail(`A deployment target in ${FOLDER}/stack.json has no name: run scripts/answers.mjs show, and fix it with the person. Nothing was run.`);
   const runs = names.map((name) => {
     const args = [root, "--instance", name, ...(approved ? ["--approved", approved] : []), ...(json ? ["--json"] : [])];
     // An instance's run is six steps of 30 minutes at most: its limit is above their sum.
@@ -110,7 +111,7 @@ function repeatAll(root, approved, json) {
   });
   const failed = runs.filter((entry) => entry.status !== 0);
   if (json) console.log(JSON.stringify({ instances: runs.map((entry) => entry.parsed ?? { instance: entry.name, result: entry.output, code: entry.status }), code: failed.length > 0 ? 1 : 0 }, null, 2));
-  else console.log([...runs.map((entry) => entry.output), `${runs.length - failed.length} of ${runs.length} app instance(s) done.${failed.length > 0 ? ` Not done: ${failed.map((entry) => plain(entry.name)).join(", ")}.` : ""}`].join("\n\n"));
+  else console.log([...runs.map((entry) => entry.output), `${runs.length - failed.length} of ${runs.length} deployment target(s) done.${failed.length > 0 ? ` Not done: ${failed.map((entry) => plain(entry.name)).join(", ")}.` : ""}`].join("\n\n"));
   process.exitCode = failed.length > 0 ? 1 : 0;
 }
 
@@ -133,9 +134,9 @@ function main(argv) {
     return finish(1, `Stopped: ${plain(error instanceof Error ? error.message : error)}`);
   }
   // A pid the system gave again to another program keeps the lock: the person removes it (Codex, K13 round 5).
-  if (!release) return finish(1, `Stopped: another repeat of this app instance is running. Nothing was changed. If none runs, remove ${FOLDER}/.repeat-${recordName(instance)}.*.lock and repeat again.`);
+  if (!release) return finish(1, `Stopped: another repeat of this deployment target is running. Nothing was changed. If none runs, remove ${FOLDER}/.repeat-${recordName(instance)}.*.lock and repeat again.`);
   const list = instanceList(instance);
-  // Every host and container on ECS saved this list's hash; only an instance with none to save it on takes it from the caller.
+  // A host or container on ECS saved this list's hash; only an instance with none to save it on takes it from the caller.
   const reached = instance.units.some((unit) => (unit.kind === "host" && unit.where) || (unit.kind === "container" && unit.where?.aws_ecs));
   const saved = reached ? listSaved(instance, list) : approved === list.hash;
   if (!saved) {
@@ -151,7 +152,7 @@ function main(argv) {
       return given ? { name: unit.name, kind: unit.kind, commit: given.commit } : { name: unit.name, kind: unit.kind };
     });
     const unknown = commits.filter((entry) => !instance.units.some((unit) => unit.name === entry.unit && unit.kind === "application"));
-    if (unknown.length > 0) return finish(1, `Stopped: --commit names no application unit of this instance: ${unknown.map((entry) => plain(entry.unit)).join(", ")}.`);
+    if (unknown.length > 0) return finish(1, `Stopped: --commit names no application unit of this deployment target: ${unknown.map((entry) => plain(entry.unit)).join(", ")}.`);
     // Through answers.mjs, which checks the draft as it checks the person's own (design §5.5).
     // A name of its own, so it never replaces a draft the person keeps there (Codex, K8 round 3).
     const draft = `.repeat-${recordName(instance)}-${randomBytes(8).toString("hex")}.draft.json`;
@@ -167,11 +168,22 @@ function main(argv) {
   const at = ["--instance", name];
   const probe = step("probe.mjs", [root, ...at, ...hash]);
   if (probe.status === 2) return finish(1, `Stopped at the probe.\n${probe.output}`);
-  steps.push({ step: "probe", result: probe.status === 0 ? "every part supported" : "a part not supported, or checked when collecting" });
+  steps.push({ step: "probe", result: probe.status === 0 ? "every part supported" : "a part not supported, or a running unit not settled" });
 
-  const collect = step("collect.mjs", [root, ...at, ...hash]);
-  if (collect.status === 2) return finish(1, `Stopped at the collection.\n${collect.output}`);
+  // collect.mjs refuses a target whose running units are not settled (TA1 rules 5 and 7); a repeat never passes --not-covered.
+  // It takes the person's saved declines (a unit's not_covered; owner, 2026-12-12), and the run says each, and each stale one.
+  const collect = step("collect.mjs", [root, ...at, ...hash, "--json"]);
+  if (collect.status === 2) return finish(1, `Stopped at the collection: nothing was collected, built or sent.\n${collect.output}`);
   steps.push({ step: "collect", result: collect.status === 0 ? "every part collected" : "a part not collected: the file says why" });
+  let collected = null;
+  try {
+    collected = JSON.parse(collect.stdout);
+  } catch {
+    collected = null;
+  }
+  if (!collected) return finish(1, `Stopped at the collection: its result could not be read.\n${collect.output}`);
+  for (const line of Array.isArray(collected.not_covered) ? collected.not_covered : []) steps.push({ step: "not covered, the person's word", result: plain(line) });
+  for (const line of Array.isArray(collected.stale_not_covered) ? collected.stale_not_covered : []) steps.push({ step: "stale, ignored", result: plain(line) });
 
   const build = step("build.mjs", [root, ...at]);
   if (build.status !== 0) return finish(1, `Stopped at the build: no file was written.\n${build.output}`);
@@ -203,4 +215,4 @@ function main(argv) {
   return finish(upload.status === 0 && !failed ? 0 : 1, `${upload.output}${note}`);
 }
 
-main(process.argv.slice(2));
+main(targetArgs(process.argv.slice(2), USAGE));

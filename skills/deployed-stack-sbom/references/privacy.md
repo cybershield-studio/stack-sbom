@@ -67,7 +67,7 @@ fields it may write, not by removing what is known to be private:
 
 - No `cybershield:*` or `syft:*` property: no exposure, start command,
   image reference, layer, host fact or file path.
-- Not the app instance's name or address, the package graph, or Syft's
+- Not the deployment target's name or address, the package graph, or Syft's
   `file` entries.
 - A package URL keeps only `arch`, `distro`, `upstream` and `epoch`; a
   license keeps only its id, name or expression.

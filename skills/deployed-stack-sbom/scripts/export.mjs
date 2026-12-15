@@ -5,7 +5,7 @@
  * what Grype and other tools read. The full file stays what AppSec Watch
  * reads; this copy is never uploaded.
  *
- *   node scripts/export.mjs <repository> --instance <name> [--names keep|neutral] [--json]
+ *   node scripts/export.mjs <repository> --target <name> [--names keep|neutral] [--json]
  *   node scripts/export.mjs --file <inventory.cdx.json> --out <folder> [--names keep|neutral] [--json]
  *
  * The first form reads `.deployed-stack-sbom/out/<instance>.cdx.json` and
@@ -33,11 +33,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_BYTES, UNIT_KIND_LABEL, readAssetInventory, shrinkInventory, unitKind } from "./reader.mjs";
 import { findPrivate, privateKinds } from "./private-values.mjs";
-import { fail, plain, redacted } from "./cli.mjs";
+import { counted, fail, plain, redacted } from "./cli.mjs";
 import { folderInside, writeInside } from "./files.mjs";
+import { targetArgs } from "./cli.mjs";
 
 const USAGE = [
-  "Usage: node scripts/export.mjs <repository> --instance <name> [--names keep|neutral] [--json]",
+  "Usage: node scripts/export.mjs <repository> --target <name> [--names keep|neutral] [--json]",
   "       node scripts/export.mjs --file <inventory.cdx.json> --out <folder> [--names keep|neutral] [--json]",
 ].join("\n");
 
@@ -472,7 +473,7 @@ async function main(argv) {
     } catch {
       // The last export would pass for this file's.
       clearLast(root, parts, folder);
-      fail("No built file for this instance: run scripts/build.mjs first.");
+      fail("No built file for this deployment target: run scripts/build.mjs first.");
     }
     // From the repository, as every command the skill prints.
     shownFolder = path.join(".deployed-stack-sbom", ...parts);
@@ -531,7 +532,7 @@ async function main(argv) {
   for (const unit of index.units) {
     const name = plain(redacted(unit.name));
     if (!unit.file) lines.push(`  - ${name}: no file (${plain(unit.reason)})`);
-    else lines.push(`  - ${name}: ${unit.packages} packages → ${plain(unit.file)}${unit.distro ? ` (Grype distro ${plain(unit.distro)})` : ""}${unit.left_out ? `, ${unit.left_out} left out` : ""}`);
+    else lines.push(`  - ${name}: ${counted(unit.packages, "package")} → ${plain(unit.file)}${unit.distro ? ` (Grype distro ${plain(unit.distro)})` : ""}${unit.left_out ? `, ${unit.left_out} left out` : ""}`);
   }
   if (result.leftOut.length > 0) lines.push("", `Left out: ${result.leftOut.length} package(s) whose name or details look private. Their paths in the full file are in index.json; no public advisory names them.`);
   lines.push("", "Checks passed: no property, the privacy check found nothing, the reader finds the same packages, the counts match.", "", "Grype, one command per file:");
@@ -541,4 +542,4 @@ async function main(argv) {
 }
 
 // Run as a command; imported (by grype.mjs and the tests), it only gives its functions.
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main(process.argv.slice(2));
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main(targetArgs(process.argv.slice(2), USAGE));

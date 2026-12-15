@@ -4,7 +4,7 @@
  * (skill design §5.1 step 5; guide §6.6, the merge, and §4.1, §4.4, the
  * properties).
  *
- *   node scripts/build.mjs <repository> --instance <name> [--json]
+ *   node scripts/build.mjs <repository> --target <name> [--json]
  *
  * The root is the app instance, with its saved `bom-ref`. Each saved part is
  * one unit, with its saved `bom-ref`, so a second run gives the same
@@ -36,13 +36,14 @@ import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { clipStep, originLayer, splitLayers, stepLine } from "./layers.mjs";
 import { osComponent, purlOf } from "./host-packages.mjs";
-import { answersKey, partsKey, writeInside } from "./files.mjs";
+import { answersKey, declinesKey, partsKey, writeInside } from "./files.mjs";
 import { privateKinds } from "./private-values.mjs";
 import { npmPurl, pairOf } from "./lockfile.mjs";
 import { checkable, toolOf } from "./reader.mjs";
 import { baseAtRevision, fail, loadInstance, onlyArgument, plain, recordName, redacted, run } from "./session.mjs";
+import { counted, targetArgs } from "./cli.mjs";
 
-const USAGE = "Usage: node scripts/build.mjs <repository> --instance <name> [--without-lockfile] [--json]";
+const USAGE = "Usage: node scripts/build.mjs <repository> --target <name> [--without-lockfile] [--json]";
 /** The fields of a Syft component the reader or a person needs (as the builder keeps them). */
 const KEPT_FIELDS = ["type", "name", "version", "purl", "cpe", "licenses"];
 const KEPT_SYFT = new Set(["syft:package:type", "syft:package:foundBy"]);
@@ -348,9 +349,11 @@ function main(argv) {
   try {
     collection = JSON.parse(readFileSync(path.join(folder, "collection.json"), "utf8"));
   } catch {
-    fail("No collection for this instance: run scripts/collect.mjs first.");
+    fail("No collection for this deployment target: run scripts/collect.mjs first.");
   }
   if (collection.parts !== partsKey(instance)) fail("The parts changed since the last collection: run scripts/probe.mjs and scripts/collect.mjs again first.");
+  // Made under the saved declines as they are now (Codex, saved decline round 2).
+  if ((collection.declines ?? "[]") !== declinesKey(instance)) fail("The saved declines (not_covered) changed since the last collection: run scripts/probe.mjs and scripts/collect.mjs again first.");
   // The collection made after the latest probe, and no other: an older one would describe what ran then (Codex, K3 round 1).
   let probe = null;
   try {
@@ -423,7 +426,7 @@ function main(argv) {
     rmSync(path.join(root, ".deployed-stack-sbom", "out", `${recordName(instance)}.build.json`), { force: true });
     const shown = redacted(summary);
     // Each entry's notes too, as when a file is written (Codex, K17 round 4).
-    console.log(json ? JSON.stringify({ file: null, units: shown }, null, 2) : ["No file written: no part was collected.", ...shown.flatMap((entry) => [`  - ${plain(entry.unit)}: ${entry.status === "collected" ? "no packages" : `not collected (${entry.code}): ${plain(entry.reason)}`}`, ...(entry.notes ?? []).map((note) => `      ${plain(note)}`)]), "", "Offer the gap report: node scripts/gap-report.mjs <repository> --instance <name>"].join("\n"));
+    console.log(json ? JSON.stringify({ file: null, units: shown }, null, 2) : ["No file written: no part was collected.", ...shown.flatMap((entry) => [`  - ${plain(entry.unit)}: ${entry.status === "collected" ? "no packages" : `not collected (${entry.code}): ${plain(entry.reason)}`}`, ...(entry.notes ?? []).map((note) => `      ${plain(note)}`)]), "", "Offer the gap report: node scripts/gap-report.mjs <repository> --target <name>"].join("\n"));
     process.exitCode = 1;
     return;
   }
@@ -462,7 +465,7 @@ function main(argv) {
   else {
     const lines = [`Wrote ${plain(relative)}:`];
     for (const entry of shown) {
-      lines.push(entry.status === "collected" ? `  - ${plain(entry.unit)}: ${entry.packages} packages` : `  - ${plain(entry.unit)}: not collected (${entry.code}): ${plain(entry.reason)}`);
+      lines.push(entry.status === "collected" ? `  - ${plain(entry.unit)}: ${counted(entry.packages, "package")}` : `  - ${plain(entry.unit)}: not collected (${entry.code}): ${plain(entry.reason)}`);
       for (const note of entry.notes ?? []) lines.push(`      ${plain(note)}`);
     }
     lines.push("", "Next: run scripts/check.mjs and scripts/privacy.mjs on this file.");
@@ -470,4 +473,4 @@ function main(argv) {
   }
 }
 
-main(process.argv.slice(2));
+main(targetArgs(process.argv.slice(2), USAGE));

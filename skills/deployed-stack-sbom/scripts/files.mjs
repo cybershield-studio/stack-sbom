@@ -183,10 +183,21 @@ function isLink(file) {
 export function partsKey(instance) {
   const units = Array.isArray(instance?.units) ? instance.units : [];
   const fields = (unit) => (unit && typeof unit === "object"
-    // A link to a detected unit changes nothing a probe read (amendment 2026-12-04 §10.3).
-    ? Object.keys(unit).filter((key) => key !== "bom_ref" && key !== "approved_commands" && key !== "detected").sort().map((key) => [key, unit[key] ?? null])
+    // A link to a detected unit changes nothing a probe read (amendment 2026-12-04 §10.3); nor does a saved decline, which collect.mjs reads (owner, 2026-12-12).
+    ? Object.keys(unit).filter((key) => key !== "bom_ref" && key !== "approved_commands" && key !== "detected" && key !== "not_covered").sort().map((key) => [key, unit[key] ?? null])
     : unit);
   return JSON.stringify(units.map(fields));
+}
+
+/**
+ * The saved declines (each unit's `not_covered`) a collection was made
+ * under: a collection is bound to them, so one made under a decline the
+ * person has since changed is never built or uploaded (Codex, saved decline
+ * round 2). `[]` when none, as for a collection made before the key.
+ */
+export function declinesKey(instance) {
+  const units = Array.isArray(instance?.units) ? instance.units : [];
+  return JSON.stringify(units.filter((unit) => unit && Array.isArray(unit.not_covered)).map((unit) => [unit.name, [...unit.not_covered].sort()]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
 }
 
 /**
@@ -200,6 +211,7 @@ export function partsKey(instance) {
  */
 export function answersKey(instance) {
   const { asset: _asset, stop_before_upload: _stop, standard_export: _export, ...rest } = instance ?? {};
+  // A saved decline stays in: a file built under one is not uploaded once it changes (Codex, saved decline round 1).
   const units = Array.isArray(rest.units) ? rest.units.map((unit) => (unit && typeof unit === "object" ? (({ approved_commands: _approved, detected: _detected, ...other }) => other)(unit) : unit)) : rest.units;
   return createHash("sha256").update(JSON.stringify({ ...rest, units })).digest("hex");
 }

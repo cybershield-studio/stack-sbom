@@ -9,7 +9,9 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { FOLDER } from "./files.mjs";
+import { fileURLToPath } from "node:url";
+import { plan } from "./capability.mjs";
+import { FOLDER, partsKey } from "./files.mjs";
 import { awsLabel } from "./aws-ecs.mjs";
 import { commandList } from "./host-script.mjs";
 import { readDockerfile } from "./dockerfile.mjs";
@@ -55,7 +57,7 @@ export function loadInstance(root, name) {
   if (fileProblems(stack).length > 0) fail(`The saved answers in ${FOLDER}/stack.json are not valid, so nothing was run: see scripts/answers.mjs show.`);
   const instances = Array.isArray(stack?.instances) ? stack.instances : [];
   const index = instances.findIndex((entry) => entry?.name === name);
-  if (index === -1 || !Array.isArray(instances[index].units)) fail(`No saved app instance named ${plain(name)}: run scripts/answers.mjs show.`);
+  if (index === -1 || !Array.isArray(instances[index].units)) fail(`No saved deployment target named ${plain(name)}: run scripts/answers.mjs show.`);
   if (savedProblems(instances, index).length > 0) fail(`The saved answers of ${plain(name)} are not valid, so nothing was run: see scripts/answers.mjs show, and save them again.`);
   return instances[index];
 }
@@ -70,16 +72,21 @@ export const ecsUnitsOf = (instance) => instance.units.filter((unit) => unit.kin
 export const instanceList = (instance) => commandList(hostsOf(instance).map(hostLabel), ecsUnitsOf(instance).map((unit) => awsLabel(unit.where.aws_ecs)));
 
 /**
- * Whether the person approved this list for the instance: every unit the list
- * reaches (each host, each container on ECS) saved its hash. None to save it
- * on: only the hash passed counts.
+ * Whether the person approved this list for the instance: a unit the list
+ * reaches (a host, a container on ECS) saved its hash. The hash covers every
+ * host and every AWS target the list reaches (profile, region, and the stack,
+ * service or schedule), so a host or an ECS target added or changed after the
+ * approval makes another list and is asked about again; a container added in
+ * the same task does not, and needs no second approval (TA1 §3.4; review
+ * checklist, finding 2; Codex, TA1 round 1). None to save it on: only the
+ * hash passed counts.
  */
 export function listSaved(instance, list) {
   const reached = [...hostsOf(instance), ...ecsUnitsOf(instance)];
-  return reached.length > 0 && reached.every((unit) => unit.approved_commands === list.hash);
+  return reached.some((unit) => unit.approved_commands === list.hash);
 }
 
-/** The instance's command list, refused unless the hash was passed or every unit it reaches saved it. */
+/** The instance's command list, refused unless the hash was passed or a unit it reaches saved it. */
 export function approvedList(instance, approved) {
   const list = instanceList(instance);
   const saved = listSaved(instance, list);
@@ -89,6 +96,31 @@ export function approvedList(instance, approved) {
 
 /** A record's file name for an instance: its bom-ref, made safe. */
 export const recordName = (instance) => fileName(instance.bom_ref);
+
+/** A plan is only as current as its probe: an hour, for one run (Codex, K3 round 1). */
+const PROBE_MAX_AGE = 60 * 60 * 1000;
+const ROUTES = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "routes.json"), "utf8"));
+
+/**
+ * The instance's current probe record, and its plan made again from the
+ * record's facts, never taken from the record's plan (Codex, TA1 round 2);
+ * or `problem`, why there is none. `hash`: the approved list's, when the
+ * record must have been made with it. `collect.mjs` collects on it, and
+ * `answers.mjs` checks a new saved decline against it (owner, 2026-12-12).
+ */
+export function currentProbe(root, instance, hash = null) {
+  let probe;
+  try {
+    probe = JSON.parse(readFileSync(path.join(root, FOLDER, "probes", `${recordName(instance)}.json`), "utf8"));
+  } catch {
+    return { problem: "No probe record for this deployment target: run scripts/probe.mjs first." };
+  }
+  if ((hash !== null && probe?.hash !== hash) || probe?.parts !== partsKey(instance)) return { problem: "The parts or the command list changed since the last probe: run scripts/probe.mjs again first." };
+  const age = Date.now() - Date.parse(probe.at ?? "");
+  if (!(age >= 0 && age <= PROBE_MAX_AGE)) return { problem: "The last probe is more than an hour old: run scripts/probe.mjs again first." };
+  if (!probe.facts || typeof probe.facts !== "object") return { problem: "The probe record holds no facts: run scripts/probe.mjs again first." };
+  return { probe, plan: plan(instance, probe.facts, ROUTES) };
+}
 
 /** `ssh -G <name>`'s host name, or undefined. */
 function resolvedHost(name) {
@@ -158,10 +190,4 @@ export function baseAtRevision(root, unit, revision) {
   const { base, fromBuild, fromArgs } = readDockerfile(shown.stdout);
   if (!base || fromBuild.length > 0 || fromArgs || base.includes("$")) return { why: "the Dockerfile's base is set through a build argument", dockerfile: shown.stdout };
   return { base, dockerfile: shown.stdout };
-}
-
-export function syftVersion() {
-  const result = run("syft", ["version"]);
-  if (result.error || result.status !== 0) return null;
-  return result.stdout.match(/^Version:\s*v?(\S+)/m)?.[1] ?? null;
 }

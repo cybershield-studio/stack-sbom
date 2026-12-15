@@ -9,6 +9,9 @@ import { privateKinds } from "./private-values.mjs";
 /** A value as one line of text: no control character can move the cursor or start a new line. */
 export const plain = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
 
+/** A count and its noun, singular for one: "1 unit", "2 units". */
+export const counted = (n, noun) => `${plain(n)} ${noun}${Number(n) === 1 ? "" : "s"}`;
+
 /** A usage or read error: the message on standard error, exit 2. */
 export function fail(message) {
   console.error(message);
@@ -37,4 +40,14 @@ export const fileName = (ref) => String(ref).replace(/[^a-z0-9.-]+/gi, "-");
 export function onlyArgument(rest, usage) {
   if (rest.length !== 1 || rest[0].startsWith("-")) fail(usage);
   return rest[0];
+}
+
+/**
+ * `--target <name>`, the person's word for a saved target (TA1 §3.7), read
+ * as `--instance <name>`, which still works: the saved answers keep the key
+ * `instance`. Both together are refused, never one picked.
+ */
+export function targetArgs(argv, usage) {
+  if (argv.includes("--target") && argv.includes("--instance")) fail(`Give --target or --instance, not both.\n${usage}`);
+  return argv.map((arg) => (arg === "--target" ? "--instance" : arg));
 }

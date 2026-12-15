@@ -32,10 +32,12 @@ import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fail, onlyArgument, plain, redacted } from "./cli.mjs";
-import { UNIT_KIND_OF, fileProblems, isObject, savedProblems } from "./stack.mjs";
+import { TARGET_TYPES, UNIT_KIND_OF, fileProblems, isObject, proposeName, savedProblems, targetOf } from "./stack.mjs";
+import { TASK_DEFINITION_FILE, TOOL_STATE, readGitRemotes, readInside, readNetlifyState, readTaskDefinition, readVercelProject, readWrangler } from "./clues.mjs";
 import { coverageFor } from "./reader.mjs";
 import { readDockerfile, windowsImage } from "./dockerfile.mjs";
-import { LOCKFILE_NAMES } from "./lockfile.mjs";
+import { privateKinds } from "./private-values.mjs";
+import { LOCKFILE_NAMES, lockfileCandidates } from "./lockfile.mjs";
 import { parseDocument } from "./yaml.mjs";
 
 const USAGE = "Usage: node scripts/detect.mjs <repository> [--json]";
@@ -235,9 +237,16 @@ function imageOfKind(image, kindWords) {
 
 
 
-/** Every file of the repository worth reading, as paths relative to it. Symbolic links are not followed. */
+/**
+ * Every file of the repository worth reading, as paths relative to it.
+ * Symbolic links are not followed. The dot folders stay skipped; `state`
+ * names the tool-state folders found on the way (`.vercel`, `.netlify`), and
+ * the repository's own `.git` (TA1 rule 9): their one named file is read
+ * later, only through real folders.
+ */
 function walk(root) {
   const files = [];
+  const state = [];
   let entries = 0;
   let partial = null;
   const stack = [{ folder: "", depth: 0 }];
@@ -253,7 +262,7 @@ function walk(root) {
       entries += 1;
       if (entries > MAX_ENTRIES) {
         partial = `more than ${MAX_ENTRIES.toLocaleString("en-US")} files and folders; the rest were not read`;
-        return { files, partial };
+        return { files, partial, state };
       }
       const relative = folder ? `${folder}/${name}` : name;
       let stat;
@@ -262,6 +271,7 @@ function walk(root) {
       } catch {
         continue;
       }
+      if (Object.hasOwn(TOOL_STATE, name) || (name === ".git" && folder === "")) state.push({ folder: folder || ".", name, kind: stat.isSymbolicLink() ? "link" : stat.isDirectory() ? "folder" : "other" });
       if (stat.isDirectory()) {
         if (skippedFolder(name)) continue;
         if (depth + 1 > MAX_DEPTH) partial ??= `folders deeper than ${MAX_DEPTH} levels were not read`;
@@ -272,7 +282,7 @@ function walk(root) {
     }
   }
   files.sort((a, b) => a.path.localeCompare(b.path));
-  return { files, partial };
+  return { files, partial, state };
 }
 
 function readText(root, file) {
@@ -467,7 +477,13 @@ function servicesFrom(services) {
 
 /** The repository's description, and the proposed parts of each stack. */
 function detect(root) {
-  const { files, partial } = walk(root);
+  const { files, partial, state } = walk(root);
+  // The first readers of the target clues (TA1 §3.3): each read file's named fields, or why it was not read.
+  const wranglers = [];
+  const taskDefinitions = [];
+  const herokuFiles = [];
+  const notRead = [];
+  const platformTexts = new Map();
   const lockfiles = [];
   const dockerfiles = [];
   const compose = [];
@@ -489,6 +505,7 @@ function detect(root) {
       platforms.push({ path: file.path, platform: PLATFORM_FILES[file.name] });
       // An unread platform file claims nothing: it is said beside each image it may build (Codex, K14b round 5).
       const text = readText(root, file);
+      platformTexts.set(file.path, text);
       const builds = text === null ? null : platformDockerfiles(PLATFORM_FILES[file.name], text);
       if (builds === null || builds.length > 0) platformBuilds.set(file.path, builds);
     }
@@ -501,6 +518,19 @@ function detect(root) {
       dockerfiles.push(text === null
         ? { path: file.path, stages: 0, finalFrom: null, base: null, fromBuild: [], windows: false, partial: "not read: too large or unreadable" }
         : { path: file.path, ...readDockerfile(text), partial: null });
+    } else if (file.name === "wrangler.toml" || file.name === "wrangler.jsonc") {
+      const text = readText(root, file);
+      const read = text === null ? { problem: "too large or unreadable: not read" } : readWrangler(file.name, text);
+      if (read.problem) notRead.push({ file: file.path, problem: read.problem });
+      else wranglers.push({ path: file.path, name: read.name });
+    } else if (TASK_DEFINITION_FILE.test(file.name)) {
+      const text = readText(root, file);
+      const read = text === null ? { problem: "too large or unreadable: not read" } : readTaskDefinition(text);
+      if (read.problem) notRead.push({ file: file.path, problem: read.problem });
+      else taskDefinitions.push({ path: file.path, family: read.family, containers: read.containers });
+    } else if (file.name === "heroku.yml") {
+      // Named, not read: Heroku builds and runs the person's image from it (TA1 rule 8).
+      herokuFiles.push(file.path);
     } else {
       const proxy = PROXY_FILES.find(({ test }) => test(file.name, file.folder));
       if (proxy) proxies.push({ path: file.path, kind: proxy.kind });
@@ -582,8 +612,17 @@ function detect(root) {
   const alternatives = alternativesOf(stacks);
   const startWith = startWithOf(stacks, alternatives, units);
   // A Compose file read in part may hold a linked service this script did not read (Codex, K14b round 4).
-  const savedUnits = compare(units, readSaved(root), partial !== null || compose.some((file) => file.partial !== null));
-  return { partial, lockfiles, dockerfiles, alternatives, startWith, compose: compose.map(({ path: where, services, partial: part }) => ({ path: where, services: services.length, partial: part })), platforms, proxies, deployScripts, stacks, detectedUnits: units.map(({ builds: _builds, folder: _folder, platform: _platform, guess: _guess, ...rest }) => rest), savedUnits };
+  const saved = readSaved(root);
+  const savedUnits = compare(units, saved, partial !== null || compose.some((file) => file.partial !== null));
+  const tools = readToolState(root, state, notRead);
+  const dockerFolders = new Set(dockerfiles.map((file) => path.posix.dirname(file.path)));
+  for (const platform of platforms) platform.mode = platformMode(platform.platform, platformTexts.get(platform.path) ?? null, dockerFolders.has(path.posix.dirname(platform.path)), herokuFiles.includes(path.posix.join(path.posix.dirname(platform.path), "heroku.yml")));
+  const found = targetsOf(root, { compose, units, alternatives, platforms, lockfiles, deployScripts, proxies, wranglers, taskDefinitions, herokuFiles, tools, saved: saved?.instances ?? [] });
+  return {
+    partial, lockfiles, dockerfiles, alternatives, startWith, compose: compose.map(({ path: where, services, partial: part }) => ({ path: where, services: services.length, partial: part })), platforms, proxies, deployScripts, stacks,
+    detectedUnits: units.map(({ builds: _builds, folder: _folder, platform: _platform, guess: _guess, ...rest }) => rest), savedUnits,
+    targets: found.targets, fastPath: fastPathOf(found.targets), unexplained: found.unexplained, notDeployment: found.notDeployment, notRead,
+  };
 }
 
 /**
@@ -945,7 +984,7 @@ function compare(units, saved, readInPart = false) {
     if (maybe.length === 0 && detected.kind !== "application") {
       const named = (environment) => (ENVIRONMENT_WORDS[environment] ?? []).find((word) => words(detected.guess ?? detected.name).includes(word));
       maybe.push(...savedUnits.filter(({ unit, environment }) => unit.kind === "container" && unlinked(unit) && named(environment))
-        .map((entry) => ({ ...entry, basis: `its app instance's environment, ${entry.environment}, is in the name ${detected.guess ?? detected.name}` })));
+        .map((entry) => ({ ...entry, basis: `its deployment target's environment, ${entry.environment}, is in the name ${detected.guess ?? detected.name}` })));
     }
     if (linked.length > 0) detected.status = { status: "linked", units: linked.map(ref) };
     else if (builtFor.length > 0) detected.status = { status: "built_for", units: builtFor.map(ref) };
@@ -963,6 +1002,293 @@ function compare(units, saved, readInPart = false) {
     gone: savedUnits.filter(({ unit }) => unit.detected && !keys.has(unit.detected)).map((entry) => ({ ...ref(entry), detected: entry.unit.detected, readInPart })),
     unexplained: savedUnits.filter(({ appInstance, unit }) => unit.kind !== "host" && !unit.detected && !touched.has(`${appInstance}\n${unit.name}`)).map(ref),
   };
+}
+
+/**
+ * The tool-state files and the git remotes (TA1 §3.3, rule 9): `.vercel/project.json`
+ * and `.netlify/state.json` in any folder the walk reached, `.git/config` at
+ * the root only, each read through real folders inside the repository.
+ */
+function readToolState(root, state, notRead) {
+  const out = { linked: [], remotes: [], ignoredRemotes: 0 };
+  for (const entry of state) {
+    const where = entry.folder === "." ? entry.name : `${entry.folder}/${entry.name}`;
+    if (entry.name === ".git") {
+      if (entry.kind !== "folder") {
+        notRead.push({ file: ".git", problem: entry.kind === "link" ? "a link: the git remotes were not read" : "a file, as in a git worktree or a submodule: the git remotes were not read" });
+        continue;
+      }
+      const read = readInside(root, ".git/config");
+      if (read?.problem) notRead.push({ file: ".git/config", problem: read.problem });
+      else if (read) {
+        const { remotes, ignored } = readGitRemotes(read.text);
+        out.remotes = remotes;
+        out.ignoredRemotes = ignored;
+      }
+      continue;
+    }
+    const { file, platform } = TOOL_STATE[entry.name];
+    if (entry.kind !== "folder") {
+      notRead.push({ file: where, problem: "a link or not a folder: not read" });
+      continue;
+    }
+    const read = readInside(root, `${where}/${file}`);
+    if (!read) continue;
+    const parsed = read.problem ? read : entry.name === ".vercel" ? readVercelProject(read.text) : readNetlifyState(read.text);
+    if (parsed.problem) notRead.push({ file: `${where}/${file}`, problem: parsed.problem });
+    else out.linked.push({ path: `${where}/${file}`, folder: entry.folder, platform, ids: parsed });
+  }
+  return out;
+}
+
+/** Render's runtimes, one for each service of the blueprint: `docker` and `image` run an image, the others build from source. */
+function renderRuntimes(text) {
+  const indent = text.match(/^( *)-\s+\S/m)?.[1];
+  if (indent === undefined) return [];
+  return text.split(new RegExp(`^${indent}-\\s+`, "m")).slice(1).map((block) => block.match(/^\s*(?:runtime|env):\s*["']?([a-z]+)/m)?.[1]).filter(Boolean);
+}
+
+/**
+ * Whether a platform file runs the person's image or builds from source
+ * (TA1 rule 8; review checklist, finding 9): `container`, `source`, `both`
+ * (a Render blueprint with each), or null when the file cannot say.
+ */
+function platformMode(platform, text, dockerfileBeside, herokuBeside) {
+  if (platform === PLATFORM_FILES.Procfile) return herokuBeside ? "container" : "source";
+  if (platform === "Vercel" || platform === "Netlify") return "source";
+  if (text === null) return null;
+  if (platform === "Fly.io") return /^\s*(?:builder|buildpacks)\s*=/m.test(text) && !/^\s*(?:image|dockerfile)\s*=/m.test(text) ? "source" : "container";
+  if (platform === "Render") {
+    const runtimes = renderRuntimes(text);
+    const image = runtimes.some((runtime) => runtime === "docker" || runtime === "image");
+    const source = runtimes.some((runtime) => runtime !== "docker" && runtime !== "image");
+    return image && source ? "both" : image ? "container" : source ? "source" : null;
+  }
+  if (platform === "Railway") {
+    const builder = text.match(/builder["']?\s*[:=]\s*["']?([A-Za-z_]+)/)?.[1];
+    if (builder) return builder.toUpperCase() === "DOCKERFILE" ? "container" : "source";
+    if (/dockerfilePath["']?\s*[:=]/.test(text)) return "container";
+    // No builder named: Railway builds a Dockerfile it finds, else from source.
+    return dockerfileBeside ? "container" : "source";
+  }
+  return null;
+}
+
+/** A platform's short name in a proposed target name. */
+const PLATFORM_WORD = { Vercel: "vercel", Netlify: "netlify", Railway: "railway", "Fly.io": "fly", Render: "render", [PLATFORM_FILES.Procfile]: "app", Heroku: "heroku", "Cloudflare Workers": "cloudflare", "Amazon ECS": "ecs" };
+const TYPE_RANK = { host: 0, managed_container: 1, platform_application: 2 };
+/** Whether a lockfile the application route reads is in a folder or any folder above it (review checklist, finding 5). */
+const readableLockfile = (lockfiles, folder) => {
+  const paths = new Set(lockfiles.filter((lock) => lock.read).map((lock) => lock.path));
+  return lockfileCandidates(folder).map(({ lockfile }) => lockfile).find((candidate) => paths.has(candidate)) ?? null;
+};
+const inFolder = (file, folder) => (folder === "." ? path.posix.dirname(file) === "." : path.posix.dirname(file) === folder);
+
+/**
+ * The deployment targets the files show (target design §1, §4; TA1 §3.2):
+ * one place you deploy to, with everything that runs there. Each clue ends in
+ * one of four places (clues §7.2, TA1 rule 12): under a target `proposed`,
+ * `not_collectable` ("found, not collectable yet"), `not_a_deployment`, or
+ * `unexplained`. A clue proposes; the probe confirms; the person decides
+ * (rule 4). The units are the detected units' keys, unchanged: a clue adds to
+ * a target and never makes a unit (rule 2).
+ */
+function targetsOf(root, ctx) {
+  const { compose, units, alternatives, platforms, lockfiles, deployScripts, proxies, wranglers, taskDefinitions, herokuFiles, tools, saved } = ctx;
+  const repository = path.basename(root);
+  const targets = [];
+  const unexplained = [];
+  const notDeployment = [];
+  const accounted = new Set();
+  const add = (fields) => {
+    const target = { id: `target-${targets.length + 1}`, type: null, folder: null, platform: null, environment: null, units: [], clues: [], ask: [], route: null, route_built: false, missing: null, purpose: null, suggestion: null, what: null, ...fields };
+    targets.push(target);
+    for (const clue of target.clues) accounted.add(clue.file);
+    return target;
+  };
+  const clue = (target, file, strength, fills) => {
+    target.clues.push({ file, strength, fills });
+    accounted.add(file);
+  };
+
+  // A Host: each Compose file with services. Its services are candidates; the host says which run (rule 5).
+  for (const file of compose.filter((each) => each.services.length > 0)) {
+    const members = units.filter((unit) => unit.kind === "container" && unit.from === file.path);
+    const group = alternatives.find((each) => each.files.includes(file.path));
+    add({
+      type: "host", folder: path.posix.dirname(file.path), environment: fileEnvironment(file.path, units), units: members.map((unit) => unit.key), purpose: members[0]?.purpose ?? purposeOf(file.path, file.services),
+      clues: [{ file: file.path, strength: "strong", fills: `the declared services, as candidates: ${file.services.map((service) => service.name).join(", ")}; the host says which run` }],
+      ask: ["which host runs it: an ssh alias, user@host, or this machine", ...(group ? [`which of the alternative files runs there (${group.files.filter((other) => other !== file.path).join(", ")} too)`] : [])],
+      route: "D for the host, B for its containers", route_built: true, what: null,
+    });
+  }
+
+  // A platform file: a platform application, or a managed container when it runs an image (rule 8).
+  const byPlatform = new Map();
+  for (const platform of platforms) {
+    const folder = path.posix.dirname(platform.path);
+    const unit = units.find((each) => each.kind === "application" && each.from === platform.path);
+    const purpose = purposeOf(platform.path, []);
+    const modes = platform.mode === "both" ? ["source", "container"] : [platform.mode];
+    for (const mode of modes) {
+      if (mode === "container") {
+        add({ type: "managed_container", platform: platform.platform, folder, environment: environmentOf(platform.path), units: platform.mode === "both" || !unit ? [] : [unit.key], purpose,
+          clues: [{ file: platform.path, strength: "strong", fills: `${platform.platform}, running your image` }], ask: [], route: null, route_built: false, what: PLATFORM_WORD[platform.platform] });
+        continue;
+      }
+      const target = add({ type: "platform_application", platform: platform.platform, folder, environment: environmentOf(platform.path), units: unit ? [unit.key] : [], purpose,
+        clues: [{ file: platform.path, strength: platform.path.endsWith("Procfile") ? "medium" : "strong", fills: `${platform.platform}; the folder ${folder}` }],
+        ask: ["the commit it serves now, from the platform's dashboard"], route: "A", route_built: true, missing: mode === null ? "whether it builds from source or runs an image cannot be read from the file" : null, what: PLATFORM_WORD[platform.platform] });
+      byPlatform.set(`${platform.platform}\n${folder}`, target);
+    }
+  }
+  // `.vercel/project.json`, `.netlify/state.json`: the linked project of that folder.
+  for (const linked of tools.linked) {
+    const ids = Object.entries(linked.ids).map(([key, value]) => `${key} ${value}`).join(", ");
+    const target = byPlatform.get(`${linked.platform}\n${linked.folder}`) ?? add({ type: "platform_application", platform: linked.platform, folder: linked.folder, environment: null, ask: ["the commit it serves now, from the platform's dashboard"], route: "A", route_built: true, what: PLATFORM_WORD[linked.platform] });
+    byPlatform.set(`${linked.platform}\n${linked.folder}`, target);
+    clue(target, linked.path, "strong", `${linked.platform}, the linked project (${ids})`);
+  }
+  for (const wrangler of wranglers) {
+    const folder = path.posix.dirname(wrangler.path);
+    add({ type: "platform_application", platform: "Cloudflare Workers", folder, environment: environmentOf(wrangler.path), purpose: purposeOf(wrangler.path, []),
+      clues: [{ file: wrangler.path, strength: "strong", fills: `Cloudflare Workers or Pages; the project ${wrangler.name}` }], ask: ["the commit it serves now, from the platform's dashboard"], route: "A", route_built: true, what: PLATFORM_WORD["Cloudflare Workers"] });
+  }
+  for (const file of herokuFiles) {
+    if (platforms.some((platform) => platform.path === path.posix.join(path.posix.dirname(file), "Procfile"))) {
+      clue(targets.find((target) => target.clues.some((each) => each.file === path.posix.join(path.posix.dirname(file), "Procfile"))), file, "strong", "Heroku, building and running your image");
+      continue;
+    }
+    add({ type: "managed_container", platform: "Heroku", folder: path.posix.dirname(file), environment: environmentOf(file), purpose: purposeOf(file, []), clues: [{ file, strength: "strong", fills: "Heroku, building and running your image" }], route: null, route_built: false, what: PLATFORM_WORD.Heroku });
+  }
+  // An ECS task definition file: the containers, never the service, schedule or stack that runs them (rule 7).
+  for (const definition of taskDefinitions) {
+    add({ type: "managed_container", platform: "Amazon ECS", folder: path.posix.dirname(definition.path), environment: environmentOf(definition.path), purpose: purposeOf(definition.path, []),
+      clues: [{ file: definition.path, strength: "strong", fills: `Amazon ECS; the task family ${definition.family ?? "not named"}; its containers ${definition.containers.map((each) => each.name).join(", ")}` }],
+      ask: ["the AWS CLI profile and region", "the ECS service (with its cluster), the schedule or the stack that runs this task: the file does not name it"],
+      route: "J", route_built: true, what: definition.family ?? "ecs", containers: definition.containers.map((each) => each.name) });
+  }
+  // Git remotes: a Dokku host, a Heroku application; any other remote is where the source is kept.
+  for (const remote of tools.remotes) {
+    const said = `remote ${remote.name}, ${remote.transport} ${privateKinds(remote.host).length > 0 ? `the host at .git/config line ${remote.line}` : remote.host}${remote.path ? `/${remote.path}` : ""}`;
+    if (remote.kind === "dokku" || remote.name === "dokku") {
+      // Offered as `ssh_host` only when the saved answers would take it: a name with a dot, never a flagged address (review checklist, finding 8).
+      const host = privateKinds(remote.host).length > 0 || !remote.host.includes(".") ? null : remote.host;
+      add({ type: "host", platform: "Dokku", folder: ".", clues: [{ file: ".git/config", strength: "strong", fills: `a Dokku host: ${said}` }], ask: ["which host runs it: an ssh alias, user@host, or this machine", ...(host ? [`propose ${host}, found in .git/config: save it as ssh_host only on the person's yes`] : [])],
+        route: "D for the host, B for its containers", route_built: true, suggestion: host ? { ssh_host: host } : null, what: remote.path ? path.posix.basename(remote.path) : "dokku" });
+    } else if (remote.name === "heroku" || remote.host === "git.heroku.com") {
+      const target = byPlatform.get(`${PLATFORM_FILES.Procfile}\n.`) ?? add({ type: "platform_application", platform: "Heroku", folder: ".", ask: ["the commit it serves now, from the platform's dashboard"], route: "A", route_built: true, what: PLATFORM_WORD.Heroku });
+      clue(target, ".git/config", "strong", `Heroku: ${said}`);
+    } else notDeployment.push({ file: ".git/config", what: said, why: "where the source is kept, not where it runs" });
+  }
+
+  // The application of lockfiles alone joins the one platform a tool's file names; else where it runs is asked.
+  const lockfileApp = units.find((unit) => unit.kind === "application" && unit.from === "the lockfiles");
+  if (lockfileApp) {
+    const platformTargets = targets.filter((target) => target.type === "platform_application" && target.units.length === 0);
+    if (platformTargets.length === 1) platformTargets[0].units.push(lockfileApp.key);
+    else unexplained.push({ file: "the lockfiles", units: [lockfileApp.key], question: "an application found by its lockfiles alone: where does it run, on a platform (which) or from source on a host?" });
+  }
+  // A platform application gives a first result only with a lockfile the route reads (rule 11).
+  for (const target of targets.filter((each) => each.type === "platform_application" && !each.missing)) {
+    const lockfile = readableLockfile(lockfiles, target.folder ?? ".");
+    if (lockfile) target.lockfile = lockfile;
+    else target.missing = "no pnpm-lock.yaml or package-lock.json in its folder or above: the route reads only those";
+  }
+  // Route A collects an application unit: a platform target with none detected cannot give a first result either (rule 11; Codex, TA1 round 1).
+  // A clue never makes the unit (rule 2). A host target's unit is the host the person names; a Managed container's come from the deployed task.
+  for (const target of targets.filter((each) => each.type === "platform_application" && !each.missing && each.units.length === 0)) {
+    target.missing = "no application was detected for it to collect: ask which application it serves, and its folder, before it can be collected";
+  }
+  // An image built here that no file deploys: built here, deployed where? (clues §7.2)
+  for (const unit of units.filter((each) => each.kind === "image")) {
+    for (const file of unit.evidence) accounted.add(file);
+    unexplained.push({ file: unit.from, units: [unit.key], question: "built here, deployed where: on a host you reach, on Amazon ECS, or on another container service?" });
+  }
+  // Deploy scripts and reverse-proxy files: a target's when beside its file, else asked once.
+  for (const file of [...deployScripts, ...proxies.map((proxy) => proxy.path)]) {
+    if (accounted.has(file)) continue;
+    const target = targets.find((each) => each.folder !== null && inFolder(file, each.folder));
+    if (target) clue(target, file, deployScripts.includes(file) ? "medium" : "weak", deployScripts.includes(file) ? "a deploy script beside it (its name only was read)" : "a reverse-proxy file beside it: evidence for exposure");
+  }
+  const scripts = deployScripts.filter((file) => !accounted.has(file));
+  if (scripts.length > 0) unexplained.push({ file: scripts.join(", "), units: [], question: "deploy scripts nothing here accounts for (their names only were read): ask once what they deploy, and where" });
+  const proxyFiles = proxies.map((proxy) => proxy.path).filter((file) => !accounted.has(file));
+  if (proxyFiles.length > 0) unexplained.push({ file: proxyFiles.join(", "), units: [], question: "reverse-proxy files beside no deployment target: ask once which one they are in front of" });
+
+  // Each target's place, the saved one it matches, and a name to propose.
+  const savedNames = saved.map((instance) => instance?.name).filter((name) => typeof name === "string");
+  const taken = [...savedNames];
+  for (const target of targets) {
+    target.place = target.purpose ? "not_a_deployment" : !target.route_built ? "not_collectable" : target.missing ? "not_collectable" : "proposed";
+    if (target.place === "not_a_deployment") target.why = `it ${PURPOSE_WORDS[target.purpose.purpose]} (${target.purpose.basis})`;
+    else if (!target.route_built) target.why = `no route reads ${target.platform ?? "this kind of deployment target"} yet`;
+    else if (target.missing) target.why = target.missing;
+    target.matches = matchesOf(target, units, saved);
+    target.name = proposeName({ repository, environment: target.environment, what: target.what ?? (target.type === "host" ? "host" : null), taken });
+    taken.push(target.name);
+  }
+  mergeHosts(targets, saved);
+  return { targets: targets.map(({ what: _what, missing: _missing, purpose: _purpose, ...rest }) => rest), unexplained: unexplained.map((entry) => ({ ...entry, matches: [...new Set(entry.units.flatMap((key) => savedOf(units.find((unit) => unit.key === key))))] })), notDeployment };
+}
+
+/** The saved targets a detected unit is in, by its link or its Dockerfile. */
+const savedOf = (unit) => (unit && (unit.status?.status === "linked" || unit.status?.status === "built_for") ? unit.status.units.map((entry) => entry.appInstance) : []);
+
+/** The saved targets a proposed one may be: by a unit linked there; for a clue alone, by its platform and folder, or its host. */
+function matchesOf(target, units, saved) {
+  const linked = target.units.flatMap((key) => savedOf(units.find((unit) => unit.key === key)));
+  if (linked.length > 0) return [...new Set(linked)];
+  return saved.filter((instance) => Array.isArray(instance?.units) && instance.units.some((unit) => {
+    if (target.type === "platform_application") return unit.kind === "application" && typeof unit.where?.platform === "string" && unit.where.platform.toLowerCase().includes(String(PLATFORM_WORD[target.platform] ?? target.platform).toLowerCase()) && (unit.folder ?? ".") === target.folder;
+    if (target.suggestion?.ssh_host) return unit.kind === "host" && String(unit.where?.ssh_host ?? "").split("@").pop().toLowerCase() === target.suggestion.ssh_host;
+    return false;
+  })).map((instance) => instance.name);
+}
+
+/** Two Compose files whose units the person saved on one host are one target (TA1 §3.2): the later joins the first. */
+function mergeHosts(targets, saved) {
+  const hostOf = (name) => {
+    const instance = saved.find((entry) => entry?.name === name);
+    const target = instance ? targetOf(instance) : null;
+    return target?.type === "host" && target.known ? target.key : null;
+  };
+  const seen = new Map();
+  for (const target of [...targets]) {
+    if (target.type !== "host" || target.matches.length !== 1) continue;
+    const key = hostOf(target.matches[0]);
+    if (!key) continue;
+    const first = seen.get(key);
+    if (!first) {
+      seen.set(key, target);
+      continue;
+    }
+    first.units.push(...target.units);
+    first.clues.push(...target.clues);
+    targets.splice(targets.indexOf(target), 1);
+  }
+}
+
+/**
+ * The fast path (clues §7.1, TA1 rule 11): only a target that can give a
+ * first result, from a strong clue with a built route and what it needs
+ * found; production first, then no environment named, then the rest; then a
+ * host, a managed container, a platform application. A tie is asked once;
+ * none is "what do you want to add first".
+ */
+function fastPathOf(targets) {
+  const pool = targets.filter((target) => target.place === "proposed" && target.clues.some((each) => each.strength === "strong"));
+  if (pool.length === 0) return { pick: null, tied: [], ask: "nothing found here can give a first result alone: ask what to add first, a server, an app on a platform, or a container service" };
+  const rank = (target) => [ENVIRONMENT_RANK[target.environment] ?? 2, TYPE_RANK[target.type]];
+  const best = pool.map(rank).sort((a, b) => a[0] - b[0] || a[1] - b[1])[0];
+  const top = pool.filter((target) => rank(target)[0] === best[0] && rank(target)[1] === best[1]);
+  return top.length === 1 ? { pick: top[0].id, tied: [], ask: null } : { pick: null, tied: top.map((target) => target.id), ask: "these are alike: ask once which comes first" };
+}
+
+/** A Compose file's environment: by its path, else by its services' names, production when any says so. */
+function fileEnvironment(file, units) {
+  const named = [...new Set(units.filter((unit) => unit.from === file).map((unit) => environmentOf(unit.kind === "image" ? unit.from : unit.service ?? "")).filter(Boolean))];
+  return environmentOf(file) ?? (named.includes("production") ? "production" : named.length === 1 ? named[0] : null);
 }
 
 /** Every string the output holds, with a value the privacy check flags replaced by its kinds. */
@@ -1020,23 +1346,41 @@ function routeLine(routes, basis) {
 }
 
 const HOST_ROUTES = ROUTES.filter((row) => row.kind === "host").map((row) => ({ route: row.route, needs: row.needs }));
-const refText = (entry) => `unit ${plain(entry.unit)} of app instance ${plain(entry.appInstance)}`;
+const refText = (entry) => `unit ${plain(entry.unit)} of deployment target ${plain(entry.appInstance)}`;
 
-function printStart(lines, start) {
-  if (!start) return;
-  if (start.proposed) {
-    const pick = start.proposed;
-    lines.push("", `Start with (fast track): ${pick.from.map(plain).join(", ")}, ${pick.environment ? `the ${pick.environment} stack` : "a stack whose environment the files do not name: ask whether it is production"} (${plain(pick.basis)}).`);
-    lines.push(`  Its units: ${pick.units.map((unit) => plain(unit.name)).join(", ") || "none found"}.`);
-    if (pick.ask) lines.push(`  ${plain(pick.ask)}.`);
-    if (start.others.length > 0) lines.push(`  Over: ${start.others.map(plain).join("; ")}. Offer one of them only after the first result.`);
-  } else {
-    lines.push("", `Start with (fast track): no single candidate. Ask once which the person wants first: ${start.tied.map(plain).join("; ")}.`);
+/** The four places every clue ends in (clues §7.2, TA1 rule 12), and the fast path's pick. */
+function printTargets(lines, out) {
+  const byPlace = (place) => out.targets.filter((target) => target.place === place);
+  const unitName = (key) => out.detectedUnits.find((unit) => unit.key === key)?.name ?? key;
+  const show = (target) => {
+    const environment = target.environment ? `, ${target.environment}` : "";
+    lines.push(`  - [${target.id}] ${TARGET_TYPES[target.type]}${target.platform ? ` (${plain(target.platform)})` : ""}${environment}: proposed name ${plain(target.name)}${target.matches.length > 0 ? `; may be the saved deployment target ${target.matches.map(plain).join(", or ")}` : ""}`);
+    for (const each of target.clues) lines.push(`      clue: ${plain(each.file)} (${each.strength}): ${plain(each.fills)}`);
+    if (target.units.length > 0) lines.push(`      units${target.type === "host" ? " (candidates: the host says which run)" : ""}: ${target.units.map((key) => plain(unitName(key))).join(", ")}`);
+    if (target.why) lines.push(`      why: ${plain(target.why)}`);
+    if (target.place !== "not_a_deployment") for (const question of target.ask) lines.push(`      still to ask: ${plain(question)}`);
+  };
+  if (out.targets.length > 0 || out.unexplained.length > 0) lines.push("", "Deployment targets (a deployment target is one place you deploy to, with everything that runs there; each is one asset in AppSec Watch):");
+  for (const [place, title] of [["proposed", "Proposed"], ["not_collectable", "Found, not collectable yet"], ["not_a_deployment", "Not a deployment (the person can still pick one)"]]) {
+    const listed = byPlace(place);
+    if (listed.length === 0) continue;
+    lines.push(` ${title}:`);
+    listed.forEach(show);
   }
+  if (out.notDeployment.length > 0) for (const entry of out.notDeployment) lines.push(`  - ${plain(entry.file)}: ${plain(entry.what)}: ${plain(entry.why)}`);
+  if (out.unexplained.length > 0) {
+    lines.push(" Unexplained (ask each once):");
+    for (const entry of out.unexplained) lines.push(`  - ${plain(entry.file)}${entry.units.length > 0 ? ` (${entry.units.map((key) => plain(unitName(key))).join(", ")})` : ""}: ${entry.matches.length > 0 ? `in the saved deployment target ${entry.matches.map(plain).join(", and in ")}` : plain(entry.question)}`);
+  }
+  for (const entry of out.notRead) lines.push(` Not read: ${plain(entry.file)}: ${plain(entry.problem)}.`);
+  const pick = out.targets.find((target) => target.id === out.fastPath.pick);
+  if (pick) lines.push("", `Fast path: start with [${pick.id}], ${TARGET_TYPES[pick.type]}${pick.environment ? `, ${pick.environment}` : ""}, from ${pick.clues.filter((each) => each.strength === "strong").map((each) => plain(each.file)).join(", ")}. Ask: ${pick.ask.map(plain).join("; ") || "nothing more"}. Offer the other deployment targets in one line, after the first result.`);
+  else if (out.fastPath.tied.length > 0) lines.push("", `Fast path: no single deployment target. Ask once which comes first: ${out.fastPath.tied.map((id) => `[${id}]`).join(", ")}.`);
+  else lines.push("", `Fast path: ${plain(out.fastPath.ask)}.`);
 }
 
 function printUnits(lines, out) {
-  printStart(lines, out.startWith);
+  printTargets(lines, out);
   for (const group of out.alternatives) {
     lines.push("", `These ${group.files.length} files look like alternative ways to run one stack: ask once which of them the person runs, one or more, before their units: files of two separate apps can share service names too. Each unit below is still offered.`);
     lines.push(`  All of them run: ${group.shared.length > 0 ? group.shared.map(plain).join(", ") : "no service in common"}.`);
@@ -1046,7 +1390,7 @@ function printUnits(lines, out) {
     }
   }
   // The saved units are said even when the files show no unit any more (Codex, K14b round 1).
-  if (out.detectedUnits.length > 0) lines.push("", "Deployable units found (proposals: only the person puts a unit in an app instance, and only the person names a host, an EC2 instance or a VM):");
+  if (out.detectedUnits.length > 0) lines.push("", "Deployable units found (proposals: a unit belongs to the deployment target it runs on, and only the person names a host, an EC2 instance or a VM):");
   const groups = [...new Set(out.detectedUnits.map((unit) => unit.group))];
   for (const group of groups) {
     const members = out.detectedUnits.filter((unit) => unit.group === group);
@@ -1071,12 +1415,12 @@ function printUnits(lines, out) {
       else if (status?.status === "built_for") lines.push(`        Built for ${status.units.map(refText).join("; and for ")} (its saved Dockerfile).`);
       else if (status?.status === "not_mine") lines.push("        The person said it is not theirs: do not offer it.");
       else if (status?.status === "maybe") lines.push(`        May be ${status.units.map((entry) => `${refText(entry)} (${plain(entry.basis)})`).join(", or ")}. Ask; never offer it as new.`);
-      else if (status?.status === "not_linked") lines.push("        In no app instance yet: ask once (add it to an app instance, make a new app instance, not now, or not mine).");
+      else if (status?.status === "not_linked") lines.push("        In no saved deployment target yet: ask once (add it to the deployment target it runs on, make a new one, not now, or not mine).");
       lines.push(`        Key: ${plain(unit.key)}`);
     }
   }
   const saved = out.savedUnits;
-  if (saved.problem) lines.push("", `Units not set beside the saved app instances: ${plain(saved.problem)}.`);
+  if (saved.problem) lines.push("", `Units not set beside the saved deployment targets: ${plain(saved.problem)}.`);
   for (const entry of saved.gone) {
     const said = entry.readInPart ? "its file was not found, but the repository was read in part: it may be in the part not read" : "its file is gone";
     lines.push("", `${refText(entry).replace(/^unit/, "Unit")}: ${said} (it was found as ${plain(entry.detected)}). Ask whether it still runs; nothing was removed.`);
@@ -1099,7 +1443,8 @@ function main(argv) {
   // The repository's own path passes the privacy check too (Codex, K14 round 1).
   if (json) console.log(JSON.stringify({ repository: redacted(root), ...out }, null, 2));
   else printText(root, out);
-  const found = out.lockfiles.length + out.dockerfiles.length + out.compose.length + out.platforms.length;
+  // A clue the new readers found counts too: never "nothing found" when only they found something (TA1 rule 12).
+  const found = out.lockfiles.length + out.dockerfiles.length + out.compose.length + out.platforms.length + out.targets.length + out.unexplained.length;
   process.exitCode = found > 0 ? 0 : 1;
 }
 

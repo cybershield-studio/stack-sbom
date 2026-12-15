@@ -8,11 +8,25 @@
  * 2026-12-04 §3): the AWS CLI names the digest a task runs, or the one ECS
  * will start next, and Syft reads it with a registry token for that read.
  *
- *   node scripts/collect.mjs <repository> --instance <name> --approved <hash> [--json]
+ *   node scripts/collect.mjs <repository> --target <name> --approved <hash> [--not-covered <name>]... [--json]
  *
  * It needs the same approved list as `probe.mjs` (one list covers both), and
  * a probe record of the current parts made with that list: a part the plan
- * rejected is not collected. A host's own packages come from its package
+ * rejected is not collected. A probe that left the target's running units
+ * unsettled (a host whose containers were not listed, a running container no
+ * unit names, a unit two Compose projects run; TA1 rules 5 and 7) stops it
+ * before anything is collected; it is read again from the record's facts,
+ * never taken from the record's plan. `--not-covered <name>`, once for each,
+ * is the person's word, given in a run they watch, that a container of an
+ * ECS task they declined (`<unit>/<container>`), or a host whose containers
+ * could not be listed (the host's name), is left out: each is said as not covered. It never settles
+ * a running container on a host (rule 5: it is a unit of the target) or a
+ * unit two projects run, and `repeat.mjs` never passes it. A name the person
+ * saved, on their yes, as a unit's `not_covered` counts as passed, in every
+ * run and in a repeat, and is said each time; a saved name the probe no
+ * longer leaves (the sidecar gone, the listing working again) covers nothing:
+ * it is said as stale and ignored, and anything new still stops it (owner,
+ * 2026-12-12). A host's own packages come from its package
  * database (route D, guide §6.4). An application's packages come from its
  * lockfile at the live commit the person gave (route A); an image that
  * bundles its app gets its lockfile at the commit the image names (guide
@@ -25,27 +39,27 @@
  * `build.mjs` makes the file from them.
  *
  * Exit: 0 every part collected, 1 one or more not collected, 2 a
- * usage error, the list not approved, or no current probe record.
+ * usage error, the list not approved, no current probe record, or the
+ * target's running units not settled.
  */
 
 import { randomUUID } from "node:crypto";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { awsRunner, ecrAuth, resolveEcs } from "./aws-ecs.mjs";
-import { compareVersions, containersOf } from "./capability.mjs";
-import { folderInside, partsKey, writeInside } from "./files.mjs";
+import { containersOf, unsettledOf } from "./capability.mjs";
+import { declinesKey, folderInside, partsKey, writeInside } from "./files.mjs";
 import { HOST_PACKAGES_SCRIPT, packagesComplete, parseHostPackages } from "./host-packages.mjs";
 import { imageLayers } from "./layers.mjs";
 import { lockfileCandidates, npmClosure, pnpmClosure, targetOf } from "./lockfile.mjs";
 import { COLLECT_SCRIPT, parseCollectOutput } from "./host-script.mjs";
-import { approvedList, baseAtRevision, fail, fileName, loadInstance, onlyArgument, plain, recordName, redacted, run, runOnHost, syftVersion } from "./session.mjs";
+import { approvedList, baseAtRevision, currentProbe, fail, fileName, loadInstance, onlyArgument, plain, recordName, redacted, run, runOnHost } from "./session.mjs";
+import { commandNow, noSyftLine, syftStatus } from "./syft.mjs";
+import { counted, targetArgs } from "./cli.mjs";
 
-const USAGE = "Usage: node scripts/collect.mjs <repository> --instance <name> --approved <hash> [--json]";
+const USAGE = "Usage: node scripts/collect.mjs <repository> --target <name> --approved <hash> [--not-covered <name>]... [--json]";
 /** A large image takes minutes over a home connection (design §14). */
 const SYFT_TIMEOUT = 30 * 60 * 1000;
-const PROBE_MAX_AGE = 60 * 60 * 1000;
-const ROUTES = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "routes.json"), "utf8"));
 
 /** `not_collected` (guide §4.4): a code, and a reason with no host name, address or secret. */
 const notCollected = (code, reason) => ({ status: "not collected", code, reason });
@@ -111,7 +125,7 @@ function baseOnBuild(root, unit, container) {
  * `scans` holds this run's reads by digest, platform and kind: two parts that
  * run one image (a web and a worker service) are read once.
  */
-function collectPart(root, folder, unit, host, scans) {
+function collectPart(root, folder, unit, host, scans, syft) {
   if (!host) return notCollected("no_access", "the host it runs on could not be reached to collect it");
   if (host.listed === false) return notCollected("no_access", "the host's running containers could not be listed");
   const running = containersOf(unit, host);
@@ -137,11 +151,11 @@ function collectPart(root, folder, unit, host, scans) {
   if (read) {
     if (read.packages !== null) copyFileSync(read.file, file);
   } else {
-    read = scanImage(digest, container.platform, file, own ? raw : null);
+    read = scanImage(syft, digest, container.platform, file, own ? raw : null);
     scans.set(key, read);
   }
   // Route B's last check (routes.json `registry_read`): the read itself.
-  if (read.packages === null) return notCollected("no_access", "this machine could not read the image from its registry: log in to the registry on this machine, then collect again");
+  if (read.packages === null) return notCollected("no_access", read.why ?? "this machine could not read the image from its registry: log in to the registry on this machine, then collect again");
   let layers = null;
   if (own) {
     try {
@@ -190,10 +204,14 @@ function imageConfig(syftJson) {
  * only the history and layer IDs are kept (guide §6.3 step 7), with the
  * image's config when `withConfig`: Syft's whole JSON, with every file's
  * record, is removed. `env` gives Syft a registry token for this read only.
- * `packages` null: not read.
+ * `syft` is which Syft runs (`syftStatus`): the installed one, or the
+ * downloaded copy, checked again before this scan. `packages` null: not
+ * read, with `why` when it was never run.
  */
-function scanImage(digest, platform, file, raw, { env = null, withLayers = true, withConfig = false } = {}) {
-  const scan = run("syft", ["scan", `registry:${digest}`, "--platform", platform, "-q", "-o", `cyclonedx-json=${file}`, ...(raw ? ["-o", `syft-json=${raw}`] : [])], { timeout: SYFT_TIMEOUT, env: { SYFT_CHECK_FOR_APP_UPDATE: "false", ...(env ?? {}) } });
+function scanImage(syft, digest, platform, file, raw, { env = null, withLayers = true, withConfig = false } = {}) {
+  const program = commandNow(syft);
+  if (program === null) return { file, packages: null, libc: null, layers: null, config: null, why: "the Syft the skill downloaded changed since it was checked, so it was not run: delete its folder and download it again (node scripts/syft.mjs --download)" };
+  const scan = run(program, ["scan", `registry:${digest}`, "--platform", platform, "-q", "-o", `cyclonedx-json=${file}`, ...(raw ? ["-o", `syft-json=${raw}`] : [])], { timeout: SYFT_TIMEOUT, env: { SYFT_CHECK_FOR_APP_UPDATE: "false", ...(env ?? {}) } });
   let packages = null;
   let libc = null;
   try {
@@ -243,7 +261,7 @@ const ecsStart = (container, config) => ({
  * Docker host, from the image's own config, and `evidence`: `running` when a
  * task runs it now, `deployed` when ECS will start it next (decision 24).
  */
-function collectEcs(root, folder, unit, scans) {
+function collectEcs(root, folder, unit, scans, syft) {
   const ecs = unit.where.aws_ecs;
   const target = resolveEcs(ecs, awsRunner(ecs, run));
   if (!target.ok) return notCollected(target.code, target.why);
@@ -260,10 +278,10 @@ function collectEcs(root, folder, unit, scans) {
   } else {
     const auth = ecrAuth(ecs, target.digest, run);
     authWhy = auth.why ?? null;
-    read = scanImage(target.digest, target.platform, file, raw, { env: auth.env, withLayers: own, withConfig: true });
+    read = scanImage(syft, target.digest, target.platform, file, raw, { env: auth.env, withLayers: own, withConfig: true });
     scans.set(key, read);
   }
-  if (read.packages === null) return notCollected("no_access", authWhy ?? "this machine could not read the image from its registry: check that the profile may pull from ECR (ecr:GetAuthorizationToken, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer), then collect again");
+  if (read.packages === null) return notCollected("no_access", read.why ?? authWhy ?? "this machine could not read the image from its registry: check that the profile may pull from ECR (ecr:GetAuthorizationToken, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer), then collect again");
   let layers = null;
   if (own) {
     try {
@@ -382,6 +400,8 @@ function main(argv) {
     rest.splice(index, 2);
     return value;
   };
+  const declined = [];
+  for (let value = take("--not-covered"); value !== null; value = take("--not-covered")) declined.push(value);
   const name = take("--instance");
   const approved = take("--approved");
   if (!name) fail(USAGE);
@@ -389,18 +409,32 @@ function main(argv) {
   const instance = loadInstance(root, name);
   const list = approvedList(instance, approved);
 
-  const probeFile = path.join(root, ".deployed-stack-sbom", "probes", `${recordName(instance)}.json`);
-  let probe;
-  try {
-    probe = JSON.parse(readFileSync(probeFile, "utf8"));
-  } catch {
-    fail("No probe record for this instance: run scripts/probe.mjs first.");
+  // The record of the current parts, made with this list, at most an hour old, and its plan made again from its facts (Codex, K3 round 1; TA1 round 2).
+  const { probe, plan: current, problem } = currentProbe(root, instance, list.hash);
+  if (problem) fail(problem);
+  // The target's running units come from what runs, before a collection (TA1 rules 5 and 7; Codex, TA1 rounds 1 and 2).
+  const unsettled = unsettledOf(current);
+  // The person's saved declines (owner, 2026-12-12): each counts as passed while the probe still leaves it to decline.
+  // One it no longer leaves covers nothing new: said as stale, and ignored (a listing that works is settled from what runs, rule 5).
+  const saved = [...new Set(instance.units.flatMap((unit) => (Array.isArray(unit.not_covered) ? unit.not_covered : [])))];
+  const stale = saved.filter((name) => !unsettled.some((entry) => entry.declinable && entry.name === name));
+  const staleLines = stale.map((name) => `${redacted(name)}: saved as not covered, but the probe no longer leaves it to decline; ignored. Remove it from not_covered with the person (scripts/answers.mjs save)`);
+  const fromSaved = saved.filter((name) => !stale.includes(name) && !declined.includes(name));
+  declined.push(...fromSaved);
+  const unknown = declined.filter((name) => !unsettled.some((entry) => entry.name === name));
+  if (unknown.length > 0) fail(`--not-covered names nothing the probe left to decline: ${unknown.map((name) => plain(redacted(name))).join(", ")}. Nothing was collected.`);
+  // One name, one thing: a name two entries share is refused, never taken for both (Codex, TA1 round 3).
+  const shared = declined.filter((name) => unsettled.filter((entry) => entry.declinable && entry.name === name).length > 1);
+  if (shared.length > 0) fail(`--not-covered names more than one thing the probe left: ${shared.map((name) => plain(redacted(name))).join(", ")}. Nothing was collected: rename a unit so each has its own name, save, and probe again.`);
+  const left = unsettled.filter((entry) => !(entry.declinable && declined.includes(entry.name)));
+  // What runs as not covered, a saved decline included, is said in a run that stops too: nothing is silent (Codex, saved decline round 1).
+  const notCovered = unsettled.filter((entry) => !left.includes(entry)).map((entry) => `${redacted(entry.line)}${fromSaved.includes(entry.name) ? " (saved as not covered)" : ""}`);
+  if (left.length > 0) {
+    fail([`Nothing was collected: the units of ${plain(instance.name)} are not settled with what runs.`, ...left.map((entry) => `  - ${plain(redacted(entry.line))}`),
+      ...notCovered.map((line) => `  - NOT COVERED, the person's word: ${plain(line)}`), ...staleLines.map((line) => `  - STALE: ${plain(line)}`),
+      "Settle them with the person: save each running container on a host as a unit of this deployment target, and the Compose project of a unit two projects run (scripts/answers.mjs save), then probe again. A container of an ECS task the person declines, or a host whose containers could not be listed that they leave as it is, takes --not-covered <name>, one for each (<unit>/<container> for an ECS task's container, as the probe prints it; the host's name for its listing), in a run they watch, or saved on their yes as the unit's not_covered so a repeat takes it too: it is said as not covered. A repeat stops here: run the skill with the person."].join("\n"));
   }
-  if (probe.hash !== list.hash || probe.parts !== partsKey(instance)) fail("The parts or the command list changed since the last probe: run scripts/probe.mjs again first.");
-  // A plan is only as current as its probe: an hour, for one run (Codex, K3 round 1).
-  const age = Date.now() - Date.parse(probe.at ?? "");
-  if (!(age >= 0 && age <= PROBE_MAX_AGE)) fail("The last probe is more than an hour old: run scripts/probe.mjs again first.");
-  const planned = new Map((probe.plan?.parts ?? []).map((part) => [part.unit, part]));
+  const planned = new Map(current.parts.map((part) => [part.unit, part]));
 
   let folder;
   try {
@@ -409,10 +443,10 @@ function main(argv) {
     fail(plain(error instanceof Error ? error.message : error));
   }
 
-  // Syft as it is now, not as the probe found it: a version swapped in between is checked again (Codex, K3 round 2).
-  const syft = syftVersion();
-  const syftOrder = compareVersions(syft, ROUTES.syft_tested);
-  const syftProblem = syft === null ? "Syft is not on this machine" : syftOrder === null || syftOrder < 0 ? `Syft ${syft} is older than the tested ${ROUTES.syft_tested}` : null;
+  // Syft as it is now, not as the probe found it: a version swapped in between, or a downloaded copy changed, is checked again (Codex, K3 round 2).
+  // Never a download here: a repeat runs with no one to ask (scripts/syft.mjs).
+  const syft = syftStatus();
+  const syftProblem = syft.way === null ? noSyftLine(syft) : null;
 
   // Each host with a container part to collect is asked once.
   const hostFacts = {};
@@ -430,9 +464,9 @@ function main(argv) {
     if (unit.kind === "host") units[unit.name] = !part || part.result === "not supported" ? notCollected(part?.code ?? "no_route", part?.reason ?? "the plan has no result for it") : collectHost(root, instance, unit);
     else if (unit.kind === "application") units[unit.name] = !part || part.result === "not supported" ? notCollected(part?.code ?? "no_route", part?.reason ?? "the plan has no result for it") : collectApplication(root, instance, unit);
     else if (!part || part.result === "not supported") units[unit.name] = notCollected(part?.code ?? "no_route", part?.reason ?? "the plan has no result for it");
-    else if (syftProblem) units[unit.name] = notCollected("no_access", `${syftProblem}: install Syft ${ROUTES.syft_tested} or newer, then collect again`);
+    else if (syftProblem) units[unit.name] = notCollected("no_access", `${syftProblem}; then collect again`);
     else {
-      units[unit.name] = unit.where?.aws_ecs ? collectEcs(root, folder, unit, scans) : collectPart(root, folder, unit, hostFacts[unit.where?.host], scans);
+      units[unit.name] = unit.where?.aws_ecs ? collectEcs(root, folder, unit, scans, syft) : collectPart(root, folder, unit, hostFacts[unit.where?.host], scans, syft);
       // The app an image bundles (guide §6.7): its lockfile at the commit the image names, added in build.mjs.
       const collected = units[unit.name];
       if (collected.status === "collected" && typeof unit.lockfile === "string") {
@@ -447,7 +481,7 @@ function main(argv) {
   }
 
   // `id`: what the built file is bound to, so a later collection, even in the same second, is never taken for this one (Codex, K5 round 1).
-  const record = { instance: instance.name, id: randomUUID(), at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), probe_at: probe.at, parts: partsKey(instance), hash: list.hash, syft, units };
+  const record = { instance: instance.name, id: randomUUID(), at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), probe_at: probe.at, parts: partsKey(instance), declines: declinesKey(instance), hash: list.hash, syft: syft.way === null ? null : syft.version, syft_way: syft.way, units, ...(notCovered.length > 0 ? { not_covered: notCovered } : {}), ...(staleLines.length > 0 ? { stale_not_covered: staleLines } : {}) };
   try {
     writeInside(root, ["parts", recordName(instance), "collection.json"], `${JSON.stringify(record, null, 2)}\n`);
   } catch (error) {
@@ -458,13 +492,13 @@ function main(argv) {
   const summary = Object.entries(units).map(([unit, entry]) => ({ unit, status: entry.status,
     ...(entry.status === "collected" ? { packages: entry.packages, ...(entry.lock_packages ? { lockfile_packages: entry.lock_packages } : {}), ...(entry.lock_error ? { lockfile_not_added: entry.lock_error } : {}) } : { code: entry.code, reason: entry.reason }) }));
   const shown = redacted(summary);
-  if (json) console.log(JSON.stringify({ units: shown }, null, 2));
+  if (json) console.log(JSON.stringify({ units: shown, ...(notCovered.length > 0 ? { not_covered: notCovered } : {}), ...(staleLines.length > 0 ? { stale_not_covered: staleLines } : {}) }, null, 2));
   else {
     console.log([`Collected for ${plain(instance.name)}:`, ...shown.map((entry) => (entry.status === "collected"
-      ? `  - ${plain(entry.unit)}: collected, ${entry.packages} packages${entry.lockfile_packages ? `, and ${entry.lockfile_packages} from its lockfile` : ""}${entry.lockfile_not_added ? `; its lockfile not added: ${plain(entry.lockfile_not_added)}` : ""}`
-      : `  - ${plain(entry.unit)}: NOT COLLECTED (${entry.code}): ${plain(entry.reason)}`)), "", "Next: node scripts/build.mjs <repository> --instance <name>"].join("\n"));
+      ? `  - ${plain(entry.unit)}: collected, ${counted(entry.packages, "package")}${entry.lockfile_packages ? `, and ${entry.lockfile_packages} from its lockfile` : ""}${entry.lockfile_not_added ? `; its lockfile not added: ${plain(entry.lockfile_not_added)}` : ""}`
+      : `  - ${plain(entry.unit)}: NOT COLLECTED (${entry.code}): ${plain(entry.reason)}`)), ...notCovered.map((line) => `  - NOT COVERED, the person's word: ${plain(line)}`), ...staleLines.map((line) => `  - STALE: ${plain(line)}`), "", "Next: node scripts/build.mjs <repository> --target <name>"].join("\n"));
   }
   process.exitCode = Object.values(units).every((entry) => entry.status === "collected" && !entry.lock_error) ? 0 : 1;
 }
 
-main(process.argv.slice(2));
+main(targetArgs(process.argv.slice(2), USAGE));

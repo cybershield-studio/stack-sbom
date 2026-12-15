@@ -10,15 +10,15 @@
 # Set up, once:
 #   1. Copy this file to .github/workflows/deployed-stack-sbom.yml, and the
 #      skill's folder into the repository (here: skills/deployed-stack-sbom).
-#   2. Commit .deployed-stack-sbom/stack.json with an instance that holds
-#      application units only, and stop_before_upload: false. It names no
-#      host.
-#   3. Run `node scripts/probe.mjs <repository> --instance <name> --dry-run`
+#   2. Commit .deployed-stack-sbom/stack.json with a deployment target that is one
+#      application on a platform, and stop_before_upload: false. It names
+#      no host.
+#   3. Run `node scripts/probe.mjs <repository> --target <name> --dry-run`
 #      on your machine, read the command list, and save its hash as the
 #      repository variable DEPLOYED_STACK_SBOM_APPROVED.
 #   4. Make an "Upload only" token on the AppSec Watch page, and save it as
 #      the repository secret APPSEC_WATCH_TOKEN.
-#   5. Set INSTANCE and UNIT below.
+#   5. Set TARGET (the deployment target's name) and UNIT below.
 
 name: deployed-stack-sbom
 
@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 env:
-  INSTANCE: example.com   # the saved instance's name
+  TARGET: example.com     # the saved deployment target's name
   UNIT: web               # the application unit whose commit is the pushed one
 
 jobs:
@@ -53,4 +53,4 @@ jobs:
         continue-on-error: true
         run: >
           node skills/deployed-stack-sbom/scripts/repeat.mjs "$GITHUB_WORKSPACE"
-          --instance "$INSTANCE" --approved "$APPROVED" --commit "$UNIT=$GITHUB_SHA"
+          --target "$TARGET" --approved "$APPROVED" --commit "$UNIT=$GITHUB_SHA"

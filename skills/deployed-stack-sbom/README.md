@@ -17,23 +17,33 @@ repository. The next run reuses them and asks only what is still open, or
 what changed in the repository. It never reads a `.env` file or the
 value of an environment variable.
 
-**Start with one stack.** A first run finishes one deployed stack, your
-production one if the files show it, and shows you its result. It asks
-three things: which stack (it proposes one), where it runs, and how to
-check the file. It asks your yes before it runs anything on your hosts and
-before anything leaves your machine. Everything else starts from a
-default it tells you once, such as who builds each image. Afterwards it
-offers, once, to add another stack or refine this one.
+**Start with one deployment target.** A deployment target is one place
+you deploy to, with
+everything that runs there, read through one way in: a host and its
+containers, an application on a platform such as Vercel, or a container
+service such as Amazon ECS. Each deployment target is one asset in AppSec
+Watch. A first run finishes one, your production one if the files show it,
+and shows you its result. On a repository with one Compose file it asks one
+thing before anything runs: which host. It asks your yes before it runs
+anything on your hosts and before anything leaves your machine. Everything
+else starts from a default it tells you once, such as who builds each
+image. Afterwards it offers, in one line, the other deployment targets
+your files show.
 
-**Define your app instances.** An app instance is your view of one
-deployed stack: for example a container image on your EC2 instance plus
-your Vercel application. The skill lists the deployable units your files
-show: each Compose service, each platform application, and each image built
-from a Dockerfile that no file deploys ("built here, deployed where?").
-Your coding agent proposes how they group into app instances; you confirm,
-split or merge, and you name what no file shows, such as the host. Each
-saved unit remembers the detected unit it came from. On later runs the
-skill says only what changed: a unit in no app instance yet (it asks once:
+**The deployment target decides what is in it.** A unit belongs to the
+deployment target it runs on; nobody groups units by hand. The skill reads
+your files for clues to each deployment target: each Compose service (a candidate: the host says which run), a
+platform file (`vercel.json`, `netlify.toml`, `wrangler.toml`, and a
+linked `.vercel/project.json` or `.netlify/state.json`), an ECS task
+definition file, a Dokku or Heroku git remote, and each image built from a
+Dockerfile that no file deploys ("built here, deployed where?"). A clue
+proposes; a probe confirms; you decide. On a host, the units are made from
+what the host lists running, by Compose project and service, before the
+first collection: a declared service that does not run is said, and a
+running container no file declares is offered. On ECS, they are made from
+the deployed task's containers, a sidecar included. Each saved unit
+remembers the detected unit it came from. On later runs the
+skill says only what changed: a unit in no saved deployment target yet (it asks once:
 add it, not now, or not mine), a unit that may be one you saved (it asks),
 or a saved unit whose file is gone (said once; nothing is removed). It also
 says what it doubts, and still lists it: a Compose file that looks like one
@@ -45,10 +55,14 @@ listed with no route, since Windows containers are not collected. An image
 on Amazon ECS is read with your own AWS profile, by fixed, read-only AWS CLI
 calls you approve: they say which image a task runs, or which one ECS starts
 next, and Syft reads that image from ECR with a token the AWS CLI gives for
-that one read. An image on another cloud container service, such as Cloud
-Run, cannot be collected yet. Source you clone on a VM and run there is an
-application on that host: its lockfile is read at the commit checked out
-there, and the host's own packages over ssh.
+that one read. A platform file that runs your image (Fly.io, Render or
+Railway from a Dockerfile, `heroku.yml`), and an image on another cloud
+container service, such as Cloud Run, are found but cannot be collected
+yet. Source you clone on a VM and run there is an application on that host:
+its lockfile is read at the commit checked out there, and the host's own
+packages over ssh. The skill never reads anything of yours outside the
+repository, such as your ssh configuration, and never prints a git remote's
+user, password or query.
 
 **Check each part.** With your approval of a printed command list, the skill
 runs fixed, read-only probes here and over your own ssh: the host's release
@@ -79,7 +93,11 @@ smaller, so the counts are the same.
 
 The scripts send no inventory and no telemetry anywhere, and the skill
 installs nothing. To collect containers, Syft reads each image from its
-registry. When the person picks Grype after the build, Grype downloads its
+registry. With no Syft installed, the skill offers to download it once, and
+only on your yes: about 30 MB (about 90 MB on disk), the tested version,
+checked against the SHA-256 the skill pins and kept in
+`deployed-stack-sbom/syft/` in your cache folder, never on a system path.
+When the person picks Grype after the build, Grype downloads its
 vulnerability database (about 220 MB, 3.5 GB on disk once unpacked), and,
 in Docker, its image (about 90 MB). Nothing else is downloaded.
 
@@ -156,7 +174,7 @@ After a first run with the skill, one line at the end of your own deploy
 script keeps the file current:
 
 ```bash
-sh <path to the skill>/assets/deploy-hook.sh <repository> --instance <name>
+sh <path to the skill>/assets/deploy-hook.sh <repository> --target <name>
 ```
 
 It runs every step from your saved answers, with the command list you
@@ -181,7 +199,8 @@ parser that travels inside the skill: `scripts/yaml.mjs` is the `yaml`
 package (ISC), bundled unchanged, to read Compose files as Docker reads
 them. Nothing is installed. To
 collect containers: [Syft](https://github.com/anchore/syft) 1.55.0 or newer
-on your machine, ssh to each host with your own configuration, and a login
+on your machine, or, on macOS and Linux, the copy the skill downloads with
+your yes (on Windows, install Syft); ssh to each host with your own configuration, and a login
 to each private registry the images come from. For the layer facts of an
 image you build: Docker with buildx on your machine (optional). To check
 the file here with Grype: [Grype](https://github.com/anchore/grype) 0.121.3
@@ -215,15 +234,17 @@ From this folder:
 node scripts/detect.mjs <repository>     # what does the repository say runs?
 node scripts/answers.mjs show <repository>
 node scripts/answers.mjs save <repository> --from <draft.json>
-node scripts/probe.mjs <repository> --instance <name> --dry-run
-node scripts/probe.mjs <repository> --instance <name> --approved <hash>
-node scripts/gap-report.mjs <repository> --instance <name>
-node scripts/collect.mjs <repository> --instance <name> --approved <hash>
-node scripts/build.mjs <repository> --instance <name>
-node scripts/upload.mjs <repository> --instance <name> --yes
-node scripts/export.mjs <repository> --instance <name>   # the standard copy, for other tools
-node scripts/grype.mjs <repository> --instance <name> --status   # what Grype needs here; runs nothing
-node scripts/grype.mjs <repository> --instance <name>    # Grype on the standard copy, here
+node scripts/syft.mjs --status           # which Syft runs here, or the download it offers
+node scripts/syft.mjs --download         # the download, after your yes
+node scripts/probe.mjs <repository> --target <name> --dry-run
+node scripts/probe.mjs <repository> --target <name> --approved <hash>
+node scripts/gap-report.mjs <repository> --target <name>
+node scripts/collect.mjs <repository> --target <name> --approved <hash> [--not-covered <name>]...
+node scripts/build.mjs <repository> --target <name>
+node scripts/upload.mjs <repository> --target <name> --yes
+node scripts/export.mjs <repository> --target <name>   # the standard copy, for other tools
+node scripts/grype.mjs <repository> --target <name> --status   # what Grype needs here; runs nothing
+node scripts/grype.mjs <repository> --target <name>    # Grype on the standard copy, here
 node scripts/check.mjs <file>            # would AppSec Watch accept it?
 node scripts/privacy.mjs <file>          # does it carry private data?
 node scripts/privacy.mjs <file> --write-minimised <new-file>
@@ -235,9 +256,10 @@ Each script takes `--json` for output another script can read.
 |---|---|---|---|
 | `detect.mjs` | something found | nothing found | usage or read error |
 | `answers.mjs` | shown or saved | none saved, saved answers not valid, or the draft refused | usage or read error |
-| `probe.mjs` | every part supported, nothing left to check | a part not supported, supported in part, or provisional (a check runs only when collecting) | usage error, list not approved, or no saved answers |
+| `syft.mjs` | Syft can run here (or `--status`) | the download failed | usage error, or no download for this machine |
+| `probe.mjs` | every part supported, a provisional one included (its last check runs when collecting) | a part not supported or supported in part; a host's containers not listed, a running container no unit names, or a unit two Compose projects run | usage error, list not approved, or no saved answers |
 | `gap-report.mjs` | written | every part supported: nothing to report | usage error, or no probe record |
-| `collect.mjs` | every host and container collected | a host or a container not collected | usage error, list not approved, or no current probe |
+| `collect.mjs` | every host and container collected | a host or a container not collected | usage error, list not approved, no current probe, or the running units not settled (a declined container of an ECS task, or a host whose containers could not be listed, takes `--not-covered <name>`, the person's word, one for each, or the same name saved on their yes as the unit's `not_covered`, which a repeat takes too, said each run, and said as stale when the probe no longer leaves it; a running container on a host, or a unit two projects run, never does) |
 | `build.mjs` | written | nothing collected: no file, offer the gap report | usage error, or no current collection |
 | `upload.mjs` | accepted | not sent (no token, privacy hits, a part lost) or refused | usage error, or no current file |
 | `export.mjs` | written and checked | a check refused it: nothing written | usage or read error |
@@ -258,6 +280,7 @@ Each script takes `--json` for output another script can read.
 | `scripts/host-script.mjs` | The fixed script each host runs, and the approved list's hash |
 | `scripts/capability.mjs` | Decides, from the probe facts and `routes.json`, what can be collected |
 | `scripts/gap-report.mjs` | Writes the gap report |
+| `scripts/syft.mjs` | Which Syft runs: the installed one, or the copy it downloads with your yes, checked by its pinned SHA-256 |
 | `scripts/collect.mjs` | Collects each host's own packages, and the containers: their facts on each host, their images by Syft here |
 | `scripts/host-packages.mjs` | The fixed script that lists a host's packages, and their package URLs |
 | `scripts/lockfile.mjs` | The production closure of an npm or pnpm lockfile |
@@ -277,6 +300,7 @@ Each script takes `--json` for output another script can read.
 | `references/coverage.md` | What AppSec Watch compares today, generated. Do not edit |
 | `references/privacy.md` | What the privacy check looks for |
 | `references/questions.md` | The questions the agent asks, and the values of each answer |
+| `CHANGELOG.md` | What each release changed, newest first |
 
 ## Licence
 

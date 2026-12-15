@@ -21,7 +21,7 @@ export const AWS_COMMANDS = [
   "aws sts get-caller-identity --profile <profile> --region <region> --query Account --output text (signed in or not; the answer is not kept)",
   "aws cloudformation list-stack-resources --stack-name <stack> --query <the ECS clusters and services, and the schedules: type and id> (for a stack, every page; never describe-stacks, which returns its parameters)",
   "aws ecs describe-services --cluster <cluster> --services <service> --query <its task definition, status and desired count>",
-  "aws scheduler get-schedule --name <schedule> --query <its state, its target's cluster and task definition, and whether it has an input, yes or no; never the input>",
+  "aws scheduler get-schedule --name <schedule> --query <its state, the cluster and task definition it starts, and whether it has an input, yes or no; never the input>",
   "aws ecs list-tasks --cluster <cluster> --service-name <service> --desired-status RUNNING (for a service)",
   "aws ecs describe-tasks --cluster <cluster> --tasks <up to 100 tasks> --query <each task's id, status and task definition, each container's name and image digest, and how many tasks failed> (for a service, once for each 100 tasks)",
   "aws ecs describe-task-definition --task-definition <task definition> --query <its platform, and each container's name, image, entry point and command; never environment or secrets>",
@@ -32,7 +32,8 @@ export const AWS_COMMANDS = [
 const PROFILE = /^[A-Za-z0-9][A-Za-z0-9_+.-]{0,63}$/;
 const REGION = /^[a-z]{2}(?:-[a-z]+)+-\d{1,2}$/;
 const STACK = /^[A-Za-z][A-Za-z0-9-]{0,127}$/;
-const ECS_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,254}$/;
+/** An ECS cluster, service or container name. */
+export const ECS_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,254}$/;
 const SCHEDULE = /^[0-9A-Za-z][0-9A-Za-z_.-]{0,63}$/;
 
 /** The keys of `where.aws_ecs`, and the problems of one; empty when it is sound. */
@@ -56,14 +57,19 @@ export function awsEcsProblems(value, where) {
   if (value.region === undefined) problems.push(`${where}.region is needed`);
   // One target: a stack, a cluster's service, or a schedule.
   const targets = [value.stack !== undefined, value.service !== undefined, value.schedule !== undefined].filter(Boolean).length;
-  if (targets !== 1) problems.push(`${where} names one target: a stack, a cluster with its service, or a schedule`);
+  if (targets !== 1) problems.push(`${where} names one ECS service, schedule or stack: a cluster with its service, a schedule, or a stack`);
   if (value.service !== undefined && value.cluster === undefined) problems.push(`${where}.cluster is needed with a service`);
   if (value.cluster !== undefined && value.service === undefined) problems.push(`${where}.cluster goes with a service only`);
   return problems;
 }
 
-/** How the approved list names an AWS target: its profile and region. */
-export const awsLabel = (ecs) => `profile ${ecs.profile} in ${ecs.region}`;
+/**
+ * How the approved list names an AWS target: its profile and region, and the
+ * stack, the cluster's service or the schedule it reads. Another service under
+ * the same profile is another list, asked about again; the container is left
+ * out, so a sidecar of the same task is not (TA1 §3.4; Codex, TA1 round 1).
+ */
+export const awsLabel = (ecs) => `profile ${ecs.profile} in ${ecs.region}, ${ecs.stack ? `stack ${ecs.stack}` : ecs.schedule ? `schedule ${ecs.schedule}` : `service ${ecs.service} in cluster ${ecs.cluster}`}`;
 
 /** An ECR registry host, and its account and region; null for any other registry. */
 export function ecrRegistry(image) {
@@ -135,7 +141,8 @@ export function resolveEcs(ecs, aws) {
     const schedules = ids("AWS::Scheduler::Schedule");
     const clusters = ids("AWS::ECS::Cluster");
     if (services.length + schedules.length !== 1) {
-      return fail("ecs_target_read", "no_access", `the stack has ${services.length} ECS services and ${schedules.length} schedules: save the one this unit is, as its service (with its cluster) or its schedule`);
+      // Each service or schedule is its own deployment target (target design §1, decision 2): a stack is one only when it holds one.
+      return fail("ecs_target_read", "no_access", services.length + schedules.length === 0 ? "the stack has no ECS service and no schedule" : `the stack has ${services.length} ECS services and ${schedules.length} schedules: each one is its own deployment target. Save each one in its own draft, by its service (with its cluster) or its schedule`);
     }
     if (services.length === 1) {
       // A service's physical id is its ARN: …:service/<cluster>/<service>.
@@ -173,18 +180,21 @@ export function resolveEcs(ecs, aws) {
   // Only the fields the route needs, whatever the CLI gave (§3.3).
   const containers = definition.containers.filter((entry) => entry && typeof entry.name === "string" && typeof entry.image === "string")
     .map((entry) => ({ name: entry.name, image: entry.image, entryPoint: strings(entry.entryPoint) ?? [], command: strings(entry.command) ?? [] }));
+  // The deployed task's container names, a sidecar the repository does not name included: the target's units come from them (TA1 rule 7).
+  const names = containers.map((entry) => entry.name);
+  const failNamed = (step, code, why) => ({ ...fail(step, code, why), containers: names });
   const named = ecs.container ? containers.filter((entry) => entry.name === ecs.container) : containers;
   if (named.length !== 1) {
-    return fail("ecs_target_read", "no_access", ecs.container ? "the task definition has no container of the saved name" : `the task definition has ${containers.length} containers: save the one this unit is, as its container`);
+    return failNamed("ecs_target_read", "no_access", ecs.container ? "the task definition has no container of the saved name" : `the task definition has ${containers.length} containers: save each as its own unit, by its container name`);
   }
   const container = named[0];
   const platform = ecsPlatform(definition.platform);
-  if (!platform) return fail("ecs_image_digest", "no_route", "the task runs on Windows or a CPU the route does not read");
+  if (!platform) return failNamed("ecs_image_digest", "no_route", "the task runs on Windows or a CPU the route does not read");
 
   // What runs now, for a service: its running tasks of this task definition, by their own record of the digest.
   // A schedule's tasks cannot be told from another schedule's of the same family, so a schedule always gives what it starts next (Codex, K16 round 4).
   const listed = service ? call(["ecs", "list-tasks", "--cluster", cluster, "--service-name", service, "--desired-status", "RUNNING", "--query", "taskArns", "--output", "json"]) : [];
-  if (!Array.isArray(listed)) return fail("ecs_target_read", "no_access", "the running tasks could not be listed: check that the profile may call ecs:ListTasks");
+  if (!Array.isArray(listed)) return failNamed("ecs_target_read", "no_access", "the running tasks could not be listed: check that the profile may call ecs:ListTasks");
   const { repository, digest: pinned, tag } = splitImage(container.image);
   const running = [];
   // Every running task, 100 to a call, as DescribeTasks takes them: one left out could run another digest (Codex, K16 round 1).
@@ -194,34 +204,34 @@ export function resolveEcs(ecs, aws) {
     const asked = arns.slice(at, at + 100);
     const answer = call(["ecs", "describe-tasks", "--cluster", cluster, "--tasks", ...asked, "--query",
       "{failures:length(failures),tasks:tasks[].{taskArn:taskArn,lastStatus:lastStatus,taskDefinitionArn:taskDefinitionArn,containers:containers[].{name:name,imageDigest:imageDigest}}}", "--output", "json"]);
-    if (!answer || !Array.isArray(answer.tasks)) return fail("ecs_target_read", "no_access", "the running tasks could not be read: check that the profile may call ecs:DescribeTasks");
+    if (!answer || !Array.isArray(answer.tasks)) return failNamed("ecs_target_read", "no_access", "the running tasks could not be read: check that the profile may call ecs:DescribeTasks");
     const seen = new Set(answer.tasks.map((task) => task?.taskArn));
-    if (answer.failures !== 0 || !asked.every((arn) => seen.has(arn))) return fail("ecs_image_digest", "no_access", "not every running task could be read: collect again");
+    if (answer.failures !== 0 || !asked.every((arn) => seen.has(arn))) return failNamed("ecs_image_digest", "no_access", "not every running task could be read: collect again");
     // A task with no task definition named cannot be told apart; a stopping one runs nothing for long; a starting one may not have its digest (Codex, K16 round 4).
-    if (answer.tasks.some((task) => typeof task?.taskDefinitionArn !== "string")) return fail("ecs_image_digest", "no_access", "a running task names no task definition: collect again");
+    if (answer.tasks.some((task) => typeof task?.taskDefinitionArn !== "string")) return failNamed("ecs_image_digest", "no_access", "a running task names no task definition: collect again");
     for (const task of answer.tasks.filter((entry) => entry.taskDefinitionArn === taskDefinition)) {
       if (STOPPING.has(task.lastStatus)) continue;
       const digest = (Array.isArray(task.containers) ? task.containers : []).find((entry) => entry?.name === container.name)?.imageDigest;
-      if (task.lastStatus !== "RUNNING" || typeof digest !== "string") return fail("ecs_image_digest", "no_access", "a task of it is starting, or its image digest could not be read: collect again in a minute");
+      if (task.lastStatus !== "RUNNING" || typeof digest !== "string") return failNamed("ecs_image_digest", "no_access", "a task of it is starting, or its image digest could not be read: collect again in a minute");
       running.push(digest);
     }
   }
-  const base = { ok: true, cluster, taskDefinition, container, platform, commandKnown };
+  const base = { ok: true, cluster, taskDefinition, container, containers: names, platform, commandKnown };
   const digests = new Set(running);
-  if (digests.size > 1) return fail("ecs_image_digest", "no_access", "its tasks run different images, as during a deploy: collect again when the deploy ends");
+  if (digests.size > 1) return failNamed("ecs_image_digest", "no_access", "its tasks run different images, as during a deploy: collect again when the deploy ends");
   if (digests.size === 1) {
     const digest = [...digests][0];
-    if (!/^sha256:[0-9a-f]{64}$/.test(digest)) return fail("ecs_image_digest", "no_access", "the running task's image digest could not be read");
+    if (!/^sha256:[0-9a-f]{64}$/.test(digest)) return failNamed("ecs_image_digest", "no_access", "the running task's image digest could not be read");
     return { ...base, digest: `${repository}@${digest}`, evidence: "running" };
   }
   // No task runs, or a schedule: the image ECS will start next.
   if (pinned) return { ...base, digest: `${repository}@${pinned}`, evidence: "deployed" };
   const registry = ecrRegistry(container.image);
-  if (!registry) return fail("ecs_image_digest", "no_route", "no task runs, and the task definition names its image by a tag outside ECR: which digest it is cannot be told");
+  if (!registry) return failNamed("ecs_image_digest", "no_route", "no task runs, and the task definition names its image by a tag outside ECR: which digest it is cannot be told");
   const name = repository.slice(registry.host.length + 1);
   const resolved = aws(["ecr", "describe-images", "--registry-id", registry.account, "--repository-name", name, "--image-ids", `imageTag=${tag}`, "--query", "imageDetails[0].imageDigest", "--output", "json"], registry.region);
   const digest = resolved.status === 0 ? json(resolved.stdout) : undefined;
-  if (typeof digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(digest)) return fail("ecs_image_digest", "no_access", "no task runs, and the image's tag could not be read in ECR: check that the profile may call ecr:DescribeImages");
+  if (typeof digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(digest)) return failNamed("ecs_image_digest", "no_access", "no task runs, and the image's tag could not be read in ECR: check that the profile may call ecr:DescribeImages");
   return { ...base, digest: `${repository}@${digest}`, evidence: "deployed" };
 }
 
@@ -242,10 +252,12 @@ export function probeEcs(ecs, run) {
   const identity = aws(["sts", "get-caller-identity", "--query", "Account", "--output", "text"]);
   if (identity.status !== 0) return { aws_cli: true, signed_in: false };
   const resolved = resolveEcs(ecs, aws);
-  if (resolved.ok) return { aws_cli: true, signed_in: true, target_read: true, image_digest: true, evidence: resolved.evidence };
+  // The container names when the task definition was read (TA1 rule 7): names, never an image or a value.
+  const containers = Array.isArray(resolved.containers) ? { containers: resolved.containers } : {};
+  if (resolved.ok) return { aws_cli: true, signed_in: true, target_read: true, image_digest: true, evidence: resolved.evidence, ...containers };
   return resolved.step === "ecs_target_read"
-    ? { aws_cli: true, signed_in: true, target_read: false, code: resolved.code, why: resolved.why }
-    : { aws_cli: true, signed_in: true, target_read: true, image_digest: false, code: resolved.code, why: resolved.why };
+    ? { aws_cli: true, signed_in: true, target_read: false, code: resolved.code, why: resolved.why, ...containers }
+    : { aws_cli: true, signed_in: true, target_read: true, image_digest: false, code: resolved.code, why: resolved.why, ...containers };
 }
 
 /**

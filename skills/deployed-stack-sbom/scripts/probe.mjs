@@ -4,8 +4,8 @@
  * read-only commands that check each part of an app instance, then the plan
  * of what can be collected (`capability.mjs`, `routes.json`).
  *
- *   node scripts/probe.mjs <repository> --instance <name> --dry-run [--json]
- *   node scripts/probe.mjs <repository> --instance <name> --approved <hash> [--json]
+ *   node scripts/probe.mjs <repository> --target <name> --dry-run [--json]
+ *   node scripts/probe.mjs <repository> --target <name> --approved <hash> [--json]
  *
  * `--dry-run` prints every command it would run, here and on each host, and
  * a hash of that list. It runs nothing. A real run needs that hash, after the
@@ -23,23 +23,26 @@
  * `<repository>/.deployed-stack-sbom/probes/<instance>.json`, the input of
  * the gap report.
  *
- * Exit: 0 every part supported with nothing left to check, 1 a part not
- * supported, supported in part, or provisional (a check that runs only when
- * collecting),
+ * Exit: 0 every part supported, a provisional one included (its last check
+ * runs when collecting, and collect.mjs says its result), 1 a part not
+ * supported or supported in part, a host whose containers could not be
+ * listed, or a running container no unit names (TA1 rules 5 and 7),
  * 2 a usage error, the list not approved, or no saved answers.
  */
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { plan } from "./capability.mjs";
+import { plan, unsettledOf } from "./capability.mjs";
 import { partsKey, writeInside } from "./files.mjs";
 import { probeEcs } from "./aws-ecs.mjs";
 import { HOST_SCRIPT, parseHostOutput } from "./host-script.mjs";
 import { lockfileCandidates } from "./lockfile.mjs";
-import { approvedList, ecsUnitsOf, fail, hostsOf, instanceList, loadInstance, onlyArgument, plain, recordName, redacted, run, runOnHost, syftVersion } from "./session.mjs";
+import { approvedList, ecsUnitsOf, fail, hostsOf, instanceList, loadInstance, onlyArgument, plain, recordName, redacted, run, runOnHost } from "./session.mjs";
+import { syftStatus } from "./syft.mjs";
+import { targetArgs } from "./cli.mjs";
 
-const USAGE = "Usage: node scripts/probe.mjs <repository> --instance <name> (--dry-run | --approved <hash>) [--json]";
+const USAGE = "Usage: node scripts/probe.mjs <repository> --target <name> (--dry-run | --approved <hash>) [--json]";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROUTES = JSON.parse(readFileSync(path.join(HERE, "..", "routes.json"), "utf8"));
 
@@ -87,7 +90,21 @@ function printPlan(instance, result) {
       lines.push(`      outside the package database, not collected: ${[outside.snaps ? `${outside.snaps} snaps` : null, outside.opt ? `${outside.opt} entries in /opt` : null, outside.usr_local_bin ? `${outside.usr_local_bin} in /usr/local/bin` : null].filter(Boolean).join(", ")}`);
     }
   }
-  for (const container of result.unnamed) lines.push(`  - running on ${plain(container.host)} but not described: ${plain(container.name)}. Ask whether it is part of this app instance.`);
+  for (const part of result.parts.filter((each) => each.kind === "host")) {
+    // A listing that failed is said as that, never as "nothing runs" (TA1 rule 5; review checklist, finding 1).
+    if (part.listing?.listed === false) lines.push(`  - containers on ${plain(part.unit)}: NOT LISTED: ${plain(part.listing.why)}. Do not read this as "no container runs". Fix it and probe again; or, on the person's word, collect with --not-covered ${plain(part.unit)}: its containers are said as not covered.`);
+    else if (part.listing) lines.push(`  - containers on ${plain(part.unit)}: ${part.listing.count} running${part.listing.why ? ` (${plain(part.listing.why)})` : ""}`);
+    if (part.ask_source_application) lines.push(`  - ask whether an application also runs from source on ${plain(part.unit)}, outside a container: the host's listing cannot show one`);
+  }
+  for (const entry of result.ambiguous ?? []) lines.push(`  - ${plain(entry.unit)} runs in ${entry.projects.length} Compose projects on ${plain(entry.host)} (${entry.projects.map(plain).join(", ")}): ask which one it is, save it as its compose_project, and save each other one as its own unit`);
+  for (const container of result.unnamed) {
+    const where = container.ecs ? `in the deployed task of ${plain(container.ecs)}` : `on ${plain(container.host)}${container.project ? `, Compose project ${plain(container.project)}` : ""}`;
+    const replicas = container.replicas > 1 ? ` (${container.replicas} replicas, one unit)` : "";
+    // Only a container of an ECS task may be declined (rule 7); one on a host is a unit of the target (rule 5; Codex, TA1 round 3).
+    const next = container.ecs ? `Offer it as a unit of this deployment target, named ${plain(container.unit.name)}; one the person declines is not covered: collect with --not-covered ${plain(`${container.ecs}/${container.name}`)}.`
+      : `Offer it as a unit of this deployment target, named ${plain(container.unit.name)}: every project on the host belongs to the deployment target, so it cannot be left out of the collection.`;
+    lines.push(`  - running ${where} but not described: ${plain(container.name)}${replicas}. ${next}`);
+  }
   if (result.syft.note) lines.push(`  Syft ${plain(result.syft.found)}: ${result.syft.note}.`);
   console.log(lines.join("\n"));
 }
@@ -117,7 +134,9 @@ function main(argv) {
   const list = approvedList(instance, approved);
   const hosts = hostsOf(instance);
 
-  const facts = { version: 1, local: { platform: process.platform, syft: syftVersion() }, hosts: {}, lockfile_exact: lockfileExact(root, instance.units.filter((unit) => unit.kind === "application")) };
+  // Which Syft would collect: the installed one, or the copy downloaded with the person's yes (scripts/syft.mjs).
+  const syft = syftStatus();
+  const facts = { version: 1, local: { platform: process.platform, syft: syft.version, syft_way: syft.way, syft_offer: syft.offer }, hosts: {}, lockfile_exact: lockfileExact(root, instance.units.filter((unit) => unit.kind === "application")) };
   for (const unit of hosts) facts.hosts[unit.name] = probeHost(unit);
   const ecs = ecsUnitsOf(instance);
   if (ecs.length > 0) facts.aws = Object.fromEntries(ecs.map((unit) => [unit.name, probeEcs(unit.where.aws_ecs, run)]));
@@ -135,8 +154,12 @@ function main(argv) {
   const shown = redacted(result);
   if (json) console.log(JSON.stringify({ saved: path.relative(root, target), ...shown }, null, 2));
   else printPlan(instance, shown);
-  // 0 only when nothing is left to check: a provisional part still waits for collection.
-  process.exitCode = result.parts.every((part) => part.result === "supported" && !part.provisional) ? 0 : 1;
+  // 0 when the collection can start: a provisional part's last check runs there, and collect.mjs says its result (owner,
+  // TA4 run 2026-12-12: exit 1 read as a problem when nothing was wrong). A listing that failed or a unit to offer or
+  // settle waits for the person (TA1 rules 5 and 7).
+  // collect.mjs refuses on the same list (Codex, TA1 round 1).
+  const settled = unsettledOf(result).length === 0;
+  process.exitCode = settled && result.parts.every((part) => part.result === "supported") ? 0 : 1;
 }
 
-main(process.argv.slice(2));
+main(targetArgs(process.argv.slice(2), USAGE));

@@ -7,7 +7,7 @@
  * commit that starts a git one, never reaches them. Pure.
  */
 
-import { AWS_ECS_KEYS, awsEcsProblems } from "./aws-ecs.mjs";
+import { AWS_ECS_KEYS, ECS_NAME, awsEcsProblems } from "./aws-ecs.mjs";
 import { privateKinds } from "./private-values.mjs";
 import { VALUES } from "./questions.mjs";
 
@@ -68,6 +68,9 @@ const SSH_ALIAS = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
  */
 const SSH_HOST = /^(?:[a-z_][a-z0-9_.-]{0,31}@)?[A-Za-z0-9][A-Za-z0-9_-]{0,62}(?:\.[A-Za-z0-9_-]{1,63})+$/;
 
+/** A Compose service's name, as detect.mjs reads one from a Compose file. */
+const COMPOSE_SERVICE = /^[A-Za-z0-9][\w.-]{0,62}$/;
+
 /**
  * The keys each object of a draft may hold. A key is file text too: one
  * outside these lists is refused, never stored (Codex, K2 round 5). `bom_ref`
@@ -77,7 +80,7 @@ export const KEYS = {
   draft: ["instance"],
   instance: ["name", "bom_ref", "address", "environment", "environment_asked", "data_kinds", "data_kinds_asked", "data_kinds_in_file", "asset", "stop_before_upload", "standard_export", "units"],
   data_kind: ["kind", "where"],
-  unit: ["name", "kind", "bom_ref", "where", "exposure", "image_source", "approved_commands", "compose_project", "folder", "dockerfile", "commit", "lockfile", "dev_shipped", "detected"],
+  unit: ["name", "kind", "bom_ref", "where", "exposure", "image_source", "approved_commands", "compose_project", "compose_service", "folder", "dockerfile", "commit", "lockfile", "dev_shipped", "detected", "not_covered"],
 };
 const ALL_KEYS = new Set([...Object.values(KEYS).flat(), "new", "label", "id", "watch_url", "here", "ssh_alias", "ssh_host", "host", "platform", "aws_ecs", ...AWS_ECS_KEYS]);
 
@@ -116,10 +119,33 @@ export function fileProblems(stack) {
       // Every link of every app instance, as a draft is checked: a reader of one app instance must not pass a broken link in another (Codex, K14b round 2).
       if (!(typeof unit.detected === "string" && DETECTED_KEY.test(unit.detected))) problems.push(`${where} must be ${KEY_WORDS}, or null`);
       else if (UNIT_KIND_OF[unit.detected.split(":")[0]] !== unit.kind) problems.push(`${where} is a detected ${unit.detected.split(":")[0]}, which a ${unit.kind} unit cannot be`);
-      else if (units.findIndex((other) => isObject(other) && other.detected === unit.detected) !== at) problems.push(`${where} is linked to another unit of this app instance too`);
+      else if (units.findIndex((other) => isObject(other) && other.detected === unit.detected) !== at) problems.push(`${where} is linked to another unit of this deployment target too`);
     }
   }
   return problems.filter(Boolean);
+}
+
+/** An ECS task as one text: its target, without the container. */
+const ecsTask = (ecs) => JSON.stringify([ecs.profile, ecs.region, ecs.stack ?? null, ecs.cluster ?? null, ecs.service ?? null, ecs.schedule ?? null]);
+
+const NOT_COVERED_WORDS = "is a list of the names collect.mjs --not-covered takes, each once: on a host, the host's own name, for a listing of its containers that failed; on a container on ECS, <its unit name>/<container> for a container of its task the person declined. Never a running container on a host, or a unit two Compose projects run";
+
+/**
+ * A unit's saved `not_covered` (owner, 2026-12-12): the names the person
+ * declined on a yes, with the rules `collect.mjs --not-covered` uses. A host
+ * holds its own name only (its listing failed); a container on ECS holds
+ * `<its name>/<container>` (a container of its task, not itself). No other
+ * unit holds one: a running container on a host is a unit of the target
+ * (rule 5), and a unit two Compose projects run is settled by its project.
+ */
+function notCoveredOk(unit) {
+  const names = unit.not_covered;
+  if (!Array.isArray(names) || names.length === 0 || names.length > 100 || !names.every((name) => typeof name === "string")) return false;
+  if (new Set(names).size !== names.length) return false;
+  if (unit.kind === "host") return names.every((name) => name === unit.name);
+  const ecs = unit.kind === "container" && isObject(unit.where) && isObject(unit.where.aws_ecs) ? unit.where.aws_ecs : null;
+  if (!ecs || typeof unit.name !== "string") return false;
+  return names.every((name) => name.startsWith(`${unit.name}/`) && ECS_NAME.test(name.slice(unit.name.length + 1)) && name.slice(unit.name.length + 1) !== ecs.container);
 }
 
 /** Checks one draft of one app instance. Returns the clean instance, or the problems. */
@@ -217,13 +243,19 @@ export function validate(draft) {
     if (unit.detected !== undefined && unit.detected !== null) {
       if (need(typeof unit.detected === "string" && DETECTED_KEY.test(unit.detected), `${where}.detected is ${KEY_WORDS}, or null`)) {
         need(UNIT_KIND_OF[unit.detected.split(":")[0]] === unit.kind, `${where}.detected is a detected ${unit.detected.split(":")[0]}, which a ${unit.kind} unit cannot be`);
-        need(units.findIndex((other) => isObject(other) && other.detected === unit.detected) === index, `${where}.detected is linked to another unit of this app instance too`);
+        need(units.findIndex((other) => isObject(other) && other.detected === unit.detected) === index, `${where}.detected is linked to another unit of this deployment target too`);
       }
     }
     // The Compose project a container part runs in, when one host runs two (Codex, K2b round 4).
     if (unit.compose_project !== undefined && unit.compose_project !== null) {
       need(unit.kind === "container" && typeof unit.compose_project === "string" && /^[a-z0-9][a-z0-9_-]{0,62}$/.test(unit.compose_project), `${where}.compose_project is a container's Compose project name`);
     }
+    // The Compose service a container part runs as, when its name cannot be the service's: two projects on one host that each run `web` (target design §1, TA1 rule 6).
+    if (unit.compose_service !== undefined && unit.compose_service !== null) {
+      need(unit.kind === "container" && typeof unit.compose_service === "string" && COMPOSE_SERVICE.test(unit.compose_service), `${where}.compose_service is a container's Compose service name`);
+    }
+    // The person's saved decline (TA1 rule 7; owner, 2026-12-12): the names `collect.mjs --not-covered` takes, on the unit they belong to.
+    if (unit.not_covered !== undefined && unit.not_covered !== null) need(notCoveredOk(unit), `${where}.not_covered ${NOT_COVERED_WORDS}`);
     if (unit.kind === "container") oneOf(unit.image_source, VALUES.image_source, `${where}.image_source`);
     else need(unit.image_source === undefined || unit.image_source === null, `${where}.image_source is asked of a container only`);
     if (unit.where !== undefined && unit.where !== null) {
@@ -236,7 +268,7 @@ export function validate(draft) {
       } else if (unit.kind === "container" && isObject(place) && place.aws_ecs !== undefined) {
         // Route J: a container on ECS, read with the person's AWS profile (amendment 2026-12-04 §3).
         if (need(oneShape(place, [["aws_ecs"]]), `${where}.where must be { "aws_ecs": … } alone`)) problems.push(...awsEcsProblems(place.aws_ecs, `${where}.where.aws_ecs`));
-        for (const field of ["compose_project"]) need(unit[field] === undefined || unit[field] === null, `${where}.${field} is for a container on a Docker host`);
+        for (const field of ["compose_project", "compose_service"]) need(unit[field] === undefined || unit[field] === null, `${where}.${field} is for a container on a Docker host`);
       } else if (unit.kind === "container") {
         need(oneShape(place, [["host"]]) && typeof place.host === "string", `${where}.where must be { "host": <the name of a host unit> } or { "aws_ecs": { "profile", "region", and a stack, a cluster with its service, or a schedule } }`);
       } else if (unit.kind === "application") {
@@ -248,7 +280,21 @@ export function validate(draft) {
   });
   for (const [index, unit] of units.entries()) {
     if ((unit?.kind === "container" || unit?.kind === "application") && isObject(unit.where) && typeof unit.where.host === "string") {
-      need(units.some((other) => other?.kind === "host" && other.name === unit.where.host), `instance.units[${index}].where.host must name a host unit of this instance`);
+      need(units.some((other) => other?.kind === "host" && other.name === unit.where.host), `instance.units[${index}].where.host must name a host unit of this deployment target`);
+    }
+  }
+
+  // A saved decline names one thing (Codex, TA1 round 3): never another unit's name, never a name another unit saved too,
+  // never a container of the task that a unit of the same target names: that one is a unit, not a decline.
+  const declined = units.flatMap((unit, index) => (isObject(unit) && Array.isArray(unit.not_covered) ? unit.not_covered.map((name) => ({ name, index, unit })) : []));
+  for (const { name, index, unit } of declined) {
+    const at = `instance.units[${index}].not_covered`;
+    need(!units.some((other, i) => i !== index && isObject(other) && other.name === name), `${at}: "${name}" is the name of another unit: a name two things share is refused`);
+    need(declined.filter((entry) => entry.name === name).length === 1, `${at}: "${name}" is listed twice`);
+    if (unit.kind === "container" && isObject(unit.where?.aws_ecs) && typeof name === "string" && typeof unit.name === "string") {
+      const container = name.slice(unit.name.length + 1);
+      const sameTask = (other) => isObject(other) && isObject(other.where?.aws_ecs) && ecsTask(other.where.aws_ecs) === ecsTask(unit.where.aws_ecs);
+      need(!units.some((other) => sameTask(other) && other.where.aws_ecs.container === container), `${at}: "${name}" is a container a unit of this deployment target names: it is collected, not declined`);
     }
   }
 
@@ -286,7 +332,7 @@ export function refProblems(instances) {
     const problems = [];
     const ref = isObject(instance) ? instance.bom_ref : undefined;
     if (typeof ref !== "string" || !ref.startsWith("instance:")) problems.push("bom_ref must be the instance:… the script gave");
-    else if (seen.has(ref)) problems.push(`bom_ref is the same as another instance's`);
+    else if (seen.has(ref)) problems.push(`bom_ref is the same as another deployment target's`);
     seen.set(ref, true);
     const units = isObject(instance) && Array.isArray(instance.units) ? instance.units : [];
     const unitRefs = new Set();
@@ -311,4 +357,117 @@ export function stripRefs(instance) {
 /** The problems of one saved instance of the file: its answers, as `validate` checks a draft, and its refs. */
 export function savedProblems(instances, index) {
   return [...validate({ instance: stripRefs(instances[index]) }).problems, ...refProblems(instances)[index]];
+}
+
+/** The words a person reads for each target type (target design §2). */
+export const TARGET_TYPES = { host: "Host", platform_application: "Platform application", managed_container: "Managed container" };
+
+/** A host unit's place, as one key: two spellings of `user@host` with another user are one machine. */
+function hostKey(host) {
+  const where = isObject(host.where) ? host.where : null;
+  if (where?.here === true) return { key: "host:here", known: true };
+  if (typeof where?.ssh_alias === "string") return { key: `host:alias:${where.ssh_alias.toLowerCase()}`, known: true };
+  if (typeof where?.ssh_host === "string") return { key: `host:name:${where.ssh_host.split("@").pop().toLowerCase()}`, known: true };
+  // Not answered yet: its units are on it, but which machine it is cannot be compared.
+  return { key: `host:unit:${host.name}`, known: false };
+}
+
+/** A container on ECS: what one deploy updates, a stack, a cluster's service or a schedule, read with one profile in one region. */
+function ecsKey(ecs) {
+  const what = ecs.stack ? `stack ${ecs.stack}` : ecs.service ? `service ${ecs.service} of cluster ${ecs.cluster}` : `schedule ${ecs.schedule}`;
+  return { key: `ecs:${ecs.profile}:${ecs.region}:${what}`, label: `ECS ${what}, profile ${ecs.profile} in ${ecs.region}` };
+}
+
+/**
+ * The deployment target an app instance's units are on (target design §1,
+ * §7): derived from the units, never saved, so it cannot disagree with them.
+ * A unit belongs to the target it runs on: a host and what runs on it; one
+ * application on a platform, by its folder; the containers of one ECS
+ * service, schedule or stack. A unit whose place is not answered yet is
+ * `unplaced`, on no target.
+ *
+ * @returns `{ type, key, known, label, units, unplaced, spans }`: `type`
+ *   null when the units are on no target or on several; `spans` lists each
+ *   target with its units when there are several. `known` false when the
+ *   target's host is not answered yet, so it cannot be compared with another.
+ */
+export function targetOf(instance) {
+  const units = (isObject(instance) && Array.isArray(instance.units) ? instance.units : []).filter(isObject);
+  const hosts = new Map(units.filter((unit) => unit.kind === "host").map((unit) => [unit.name, unit]));
+  const targets = new Map();
+  const unplaced = [];
+  for (const unit of units) {
+    const where = isObject(unit.where) ? unit.where : null;
+    let target = null;
+    if (unit.kind === "host") target = { type: "host", ...hostKey(unit), label: `the host ${unit.name}` };
+    else if (where && typeof where.host === "string" && hosts.has(where.host)) {
+      const host = hosts.get(where.host);
+      target = { type: "host", ...hostKey(host), label: `the host ${host.name}` };
+    } else if (unit.kind === "container" && where && isObject(where.aws_ecs)) target = { type: "managed_container", known: true, ...ecsKey(where.aws_ecs) };
+    else if (unit.kind === "application" && where && typeof where.platform === "string") {
+      const folder = typeof unit.folder === "string" ? unit.folder : ".";
+      target = { type: "platform_application", known: true, key: `platform:${where.platform.trim().toLowerCase()}:${folder}`, label: `${where.platform} application${folder === "." ? "" : `, ${folder}`}` };
+    }
+    if (!target) {
+      unplaced.push(unit.name);
+      continue;
+    }
+    const entry = targets.get(target.key) ?? { ...target, units: [] };
+    entry.units.push(unit.name);
+    targets.set(target.key, entry);
+  }
+  const all = [...targets.values()];
+  if (all.length === 1) return { ...all[0], unplaced, spans: [] };
+  return { type: null, key: null, known: false, label: null, units: [], unplaced, spans: all.length > 1 ? all : [] };
+}
+
+/**
+ * Why a new draft, or one that changes its units, is not one target
+ * (TA1 rule 3): its units are on several targets, listed by target; or two
+ * containers of one ECS target that a container name does not tell apart.
+ */
+export function targetProblems(instance) {
+  const target = targetOf(instance);
+  if (target.spans.length > 1) {
+    const byTarget = target.spans.map((each) => `${each.label}: ${each.units.join(", ")}`).join("; ");
+    return [`its units are on ${target.spans.length} deployment targets (${byTarget}). A deployment target is one place you deploy to: save each of those deployment targets in its own draft, under its own name`];
+  }
+  if (target.type === "managed_container" && target.units.length > 1) {
+    const containers = (instance.units ?? []).filter((unit) => isObject(unit) && isObject(unit.where?.aws_ecs)).map((unit) => unit.where.aws_ecs.container);
+    if (containers.some((name) => typeof name !== "string") || new Set(containers).size !== containers.length) {
+      return ["its containers on ECS run in one task: give each its own container name (where.aws_ecs.container), as the task definition names it"];
+    }
+  }
+  return [];
+}
+
+/** The target keys a saved app instance is on: its one target's, or each of the targets it spans. Only those whose place is answered. */
+export function targetKeys(instance) {
+  const target = targetOf(instance);
+  return (target.type ? [target] : target.spans).filter((each) => each.known).map((each) => each.key);
+}
+
+/**
+ * The proposed name of a new target (TA1 §3.6): `<repository>-<environment>-<what>`,
+ * lower case, the environment left out when it is unset or `other`, `<what>`
+ * never a value the privacy check flags, at most LABEL_MAX characters, and
+ * unique among `taken`. The person may change it; the new asset's label
+ * follows it.
+ *
+ * @param {{ repository: string, environment?: string | null, what?: string | null, taken?: string[] }} options
+ * @returns {string}
+ */
+export function proposeName({ repository, environment = null, what = null, taken = [] }) {
+  const part = (value) => String(value ?? "").toLowerCase().replace(/[^a-z0-9.]+/g, "-").replace(/^[-.]+|[-.]+$/g, "");
+  const safeWhat = what && privateKinds(String(what)).length === 0 ? part(what) : "";
+  const words = [part(repository) || "app", environment && environment !== "other" ? part(environment) : "", safeWhat].filter(Boolean);
+  const cut = (text, max) => text.slice(0, max).replace(/[-.]+$/, "");
+  const base = cut(words.join("-"), LABEL_MAX);
+  const used = new Set(taken.map((name) => String(name).toLowerCase()));
+  if (!used.has(base)) return base;
+  for (let n = 2; ; n += 1) {
+    const suffix = `-${n}`;
+    const candidate = `${cut(base, LABEL_MAX - suffix.length)}${suffix}`;
+    if (!used.has(candidate)) return candidate;
+  }
 }

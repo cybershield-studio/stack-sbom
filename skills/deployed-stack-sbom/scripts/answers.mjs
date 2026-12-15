@@ -6,17 +6,17 @@
  *
  *   node scripts/answers.mjs show <repository> [--json]
  *   node scripts/answers.mjs save <repository> --from <draft.json> [--expect <hash>] [--json]
- *   node scripts/answers.mjs link <repository> --instance <app instance> --unit <unit> --detected <key> [--json]
+ *   node scripts/answers.mjs link <repository> --target <name> --unit <unit> --detected <key> [--json]
  *   node scripts/answers.mjs not-mine <repository> --detected <key> [--json]
  *
- * `save` reads a draft of one app instance's answers, checks every value
+ * `save` reads a draft of one target's answers, checks every value
  * against the fixed lists below, and writes it into stack.json. It keeps the
  * `bom-ref` of the instance and of each unit from the last save, so the next
  * file has the same identities and the upload's diff stays true (design §6,
  * §11 item 4). It writes nothing else, and nothing outside
  * `.deployed-stack-sbom/`.
  *
- * `link` saves that one unit of a saved app instance came from a unit
+ * `link` saves that one unit of a saved target came from a unit
  * `detect.mjs` found, once the person says so: the next `detect` says it as
  * linked, with no guess. `not-mine` saves that a detected unit is not the
  * person's, so it is not offered again (amendment 2026-12-04, §10.2). Both
@@ -39,15 +39,16 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { takeLock, writeInside } from "./files.mjs";
 import path from "node:path";
 import { AWS_ECS_KEYS } from "./aws-ecs.mjs";
-import { fail, plain, redacted } from "./cli.mjs";
+import { fail, plain, redacted, targetArgs } from "./cli.mjs";
 import { UNIT_QUESTIONS, UNIT_REFINEMENTS } from "./questions.mjs";
-import { instanceHash } from "./session.mjs";
-import { DETECTED_KEY, UNIT_KIND_OF, fileProblems, isObject, refProblems, savedProblems, stripRefs, validate } from "./stack.mjs";
+import { currentProbe, instanceHash } from "./session.mjs";
+import { unsettledOf } from "./capability.mjs";
+import { DETECTED_KEY, TARGET_TYPES, UNIT_KIND_OF, fileProblems, isObject, refProblems, savedProblems, stripRefs, targetKeys, targetOf, targetProblems, validate } from "./stack.mjs";
 
 const USAGE = [
   "Usage: node scripts/answers.mjs show <repository> [--json]",
   "       node scripts/answers.mjs save <repository> --from <draft.json> [--expect <hash>] [--json]",
-  "       node scripts/answers.mjs link <repository> --instance <app instance> --unit <unit> --detected <key> [--json]",
+  "       node scripts/answers.mjs link <repository> --target <name> --unit <unit> --detected <key> [--json]",
   "       node scripts/answers.mjs not-mine <repository> --detected <key> [--json]",
 ].join("\n");
 const VERSION = 1;
@@ -100,7 +101,7 @@ function readStack(file) {
 
 /** The instance fields a draft may leave out to keep the saved answer; a unit's, by unit name. An explicit null clears one. */
 const INSTANCE_FIELDS = ["address", "environment", "environment_asked", "data_kinds", "data_kinds_asked", "data_kinds_in_file", "asset", "stop_before_upload", "standard_export"];
-const UNIT_FIELDS = ["where", "exposure", "image_source", "approved_commands", "compose_project", "folder", "dockerfile", "commit", "lockfile", "dev_shipped", "detected"];
+const UNIT_FIELDS = ["where", "exposure", "image_source", "approved_commands", "compose_project", "compose_service", "folder", "dockerfile", "commit", "lockfile", "dev_shipped", "detected", "not_covered"];
 
 /**
  * The draft with what it leaves out taken from the saved instance of the same
@@ -122,10 +123,41 @@ function filled(draft, stack) {
       if (!old) return unit;
       const next = { ...unit };
       for (const field of UNIT_FIELDS) if (next[field] === undefined && old[field] !== undefined) next[field] = old[field];
+      // A decline belongs to the place it was given for: a unit moved to another host or task keeps none (Codex, saved decline round 1).
+      if (unit.not_covered === undefined && canonical(next.where ?? null) !== canonical(old.where ?? null)) delete next.not_covered;
       return next;
     });
   }
   return { ...draft, instance: out };
+}
+
+/** A value as one text whatever its keys' order, so two equal places compare equal. */
+const canonical = (value) => (Array.isArray(value) ? `[${value.map(canonical).join(",")}]`
+  : isObject(value) ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}` : JSON.stringify(value ?? null));
+
+/**
+ * The units as a target sees them: each one's name, kind and place. A save
+ * that keeps them (an approval hash, a commit, an asset id, a link) is not a
+ * change of units (TA1 rule 3; review checklist, finding 12).
+ */
+const unitsShape = (units) => (Array.isArray(units) ? units : []).filter(isObject).map((unit) => canonical([unit.name, unit.kind, unit.where ?? null])).sort().join("\n");
+
+/**
+ * The one-target rule (TA1 rule 3, target design §7): a new draft, or one
+ * that changes its units, must be on one deployment target, and on a target
+ * no other saved one is on. A saved one that spans targets, saved before the
+ * rule, still loads, runs and saves what keeps its units.
+ */
+function targetRefusals(instance, stack) {
+  const instances = stack?.instances ?? [];
+  const previous = instances.find((entry) => isObject(entry) && entry.name === instance.name);
+  if (previous && unitsShape(previous.units) === unitsShape(instance.units)) return [];
+  const problems = targetProblems(instance);
+  if (problems.length > 0) return problems;
+  const target = targetOf(instance);
+  if (!target.type || !target.known) return [];
+  const twin = instances.find((entry) => entry !== previous && isObject(entry) && Array.isArray(entry.units) && targetKeys(entry).includes(target.key));
+  return twin ? [`${target.label} is already the deployment target ${twin.name}: update that one (a draft named ${twin.name}) instead of saving a second deployment target for it`] : [];
 }
 
 /**
@@ -162,6 +194,10 @@ function merge(stack, instance) {
     exposure: unit.exposure ?? null,
     // The detected unit it came from (amendment 2026-12-04 §10.2); a host the person adds has none.
     detected: unit.detected ?? null,
+    // `compose_service` only when set: a file saved before it keeps its shape, and its keys (TA1 rule 1).
+    ...(unit.kind === "container" && unit.compose_service ? { compose_service: unit.compose_service } : {}),
+    // The person's saved decline, only when set (owner, 2026-12-12; TA1 rule 1): collect.mjs takes it as --not-covered, and says each.
+    ...(Array.isArray(unit.not_covered) && unit.not_covered.length > 0 ? { not_covered: unit.not_covered } : {}),
     ...(unit.kind === "container" ? { image_source: unit.image_source ?? null, compose_project: unit.compose_project ?? null, dockerfile: unit.dockerfile ?? null, lockfile: unit.lockfile ?? null, folder: unit.folder ?? null, dev_shipped: unit.dev_shipped ?? null } : {}),
     // A container on ECS keeps the approved list's hash, as a host does: the skill reaches it with the person's AWS profile (amendment 2026-12-04 §3.4).
     ...(unit.kind === "container" && unit.where?.aws_ecs ? { approved_commands: unit.approved_commands ?? null } : {}),
@@ -191,11 +227,53 @@ function merge(stack, instance) {
   return { version: VERSION, ...notMine, instances: [...instances.filter((entry) => entry !== previous), saved].sort((a, b) => String(a?.name).localeCompare(String(b?.name))), saved };
 }
 
+/**
+ * A decline the person gives now is checked as `collect.mjs --not-covered`
+ * checks it (owner, 2026-12-12): against the current probe, so it names one
+ * thing the probe leaves to decline, never a container that is not there yet
+ * (Codex, saved decline round 1). One saved before, on the same place, is kept
+ * unchecked: `collect.mjs` says it as stale when the probe no longer leaves it.
+ */
+function newDeclines(root, saved, stack) {
+  const previous = (stack?.instances ?? []).find((entry) => isObject(entry) && entry.name === saved.name);
+  const before = (unit) => {
+    const old = (Array.isArray(previous?.units) ? previous.units : []).find((entry) => isObject(entry) && entry.name === unit.name && entry.kind === unit.kind);
+    return old && Array.isArray(old.not_covered) && canonical(old.where ?? null) === canonical(unit.where ?? null) ? old.not_covered : [];
+  };
+  const added = saved.units.flatMap((unit) => (Array.isArray(unit.not_covered) ? unit.not_covered.filter((name) => !before(unit).includes(name)) : []));
+  if (added.length === 0) return [];
+  const { plan, problem } = currentProbe(root, saved);
+  if (problem) return [`not_covered is checked against the current probe, as --not-covered is: ${problem}`];
+  const unsettled = unsettledOf(plan);
+  return added.flatMap((name) => {
+    const entries = unsettled.filter((entry) => entry.name === name);
+    if (entries.length === 0) return [`not_covered: "${name}" names nothing the probe left to decline`];
+    if (entries.length > 1) return [`not_covered: "${name}" names more than one thing the probe left: rename a unit so each has its own name, save, and probe again`];
+    return entries[0].declinable ? [] : [`not_covered: "${name}" is not one to decline: ${entries[0].line}`];
+  });
+}
+
 /** A container on ECS, as `show` names it: its target, profile and region. */
 const ecsWhere = (ecs) => `on ECS, ${ecs.stack ? `stack ${ecs.stack}` : ecs.service ? `service ${ecs.service} of cluster ${ecs.cluster}` : `schedule ${ecs.schedule}`}${ecs.container ? `, container ${ecs.container}` : ""}, profile ${ecs.profile} in ${ecs.region}`;
 
+/** The target a saved one is on, for `show --json`: its type and label, or each target it spans. */
+function targetSummary(instance) {
+  const target = targetOf(instance);
+  const each = (entry) => ({ type: entry.type, label: entry.label, units: entry.units });
+  return target.type ? { ...each(target), unplaced: target.unplaced } : { type: null, spans: target.spans.map(each), unplaced: target.unplaced };
+}
+
+/** The target a saved one is on, said once (TA1 rule 3): a type, or that it spans targets and still runs. */
+function targetLine(instance) {
+  const target = targetOf(instance);
+  if (target.type) return `On one deployment target: ${TARGET_TYPES[target.type]}, ${plain(target.label)}${target.unplaced.length > 0 ? `; where ${target.unplaced.map(plain).join(", ")} run${target.unplaced.length === 1 ? "s" : ""} is not answered yet` : ""}`;
+  if (target.spans.length > 1) return `Spans ${target.spans.length} deployment targets (${target.spans.map((entry) => `${TARGET_TYPES[entry.type]}, ${plain(entry.label)}: ${entry.units.map(plain).join(", ")}`).join("; ")}). Saved before a deployment target was one place; it still loads and runs. A save that changes its units must put them on one deployment target.`;
+  return "Where it runs is not answered yet";
+}
+
 function describe(instance) {
-  const lines = [`App instance: ${plain(instance.name)}${instance.address ? ` (${plain(instance.address)})` : ""}  bom-ref ${plain(instance.bom_ref)}`];
+  const lines = [`Deployment target: ${plain(instance.name)}${instance.address ? ` (${plain(instance.address)})` : ""}  bom-ref ${plain(instance.bom_ref)}`];
+  lines.push(`  ${targetLine(instance)}`);
   lines.push(`  Environment: ${instance.environment ?? (instance.environment_asked ? "not given" : "not asked")}`);
   const kinds = instance.data_kinds?.map((entry) => (entry.where ? `${entry.kind} (${entry.where})` : entry.kind)).join(", ");
   const inFile = instance.data_kinds_in_file === true ? ", written in the file" : instance.data_kinds_in_file === false ? ", kept here only" : ", in the file or not: not asked";
@@ -208,6 +286,7 @@ function describe(instance) {
     const facts = [unit.kind, where, `exposure ${unit.exposure ?? "not asked"}`];
     if (unit.kind === "container") facts.push(`image ${unit.image_source === "own" ? "you build" : unit.image_source === "published" ? "you pull" : "source not asked"}`);
     if (unit.detected) facts.push(`found as ${unit.detected}`);
+    if (Array.isArray(unit.not_covered)) facts.push(`saved as not covered: ${unit.not_covered.join(", ")}`);
     lines.push(`  - ${plain(unit.name)}: ${facts.map(plain).join(", ")}  (${plain(unit.bom_ref)})`);
   }
   const open = openQuestions(instance);
@@ -242,7 +321,7 @@ function known(instance) {
 /** A saved instance for `show`: its summary, or what is wrong with it. */
 function describeShown(instance) {
   if (instance.problems.length > 0) {
-    return [`App instance: ${plain(instance.name ?? "unnamed")}: the saved answers are not valid. Fix them by saving a new draft:`, ...instance.problems.map((problem) => `  - ${plain(problem)}`)].join("\n");
+    return [`Deployment target: ${plain(instance.name ?? "unnamed")}: the saved answers are not valid. Fix them by saving a new draft:`, ...instance.problems.map((problem) => `  - ${plain(problem)}`)].join("\n");
   }
   return describe(instance);
 }
@@ -281,21 +360,21 @@ function saveKey(root, file, command, options, json) {
   if (!DETECTED_KEY.test(key)) return refuse("the key is not a detected unit's key as detect.mjs prints it (kind:16 hex digits)");
   takeLockOrFail(root);
   const stack = readStack(file) ?? { version: VERSION, instances: [] };
-  const linked = stack.instances.flatMap((entry) => (isObject(entry) && Array.isArray(entry.units) ? entry.units.filter((unit) => isObject(unit) && unit.detected === key).map((unit) => `unit ${unit.name} of app instance ${entry.name}`) : []));
+  const linked = stack.instances.flatMap((entry) => (isObject(entry) && Array.isArray(entry.units) ? entry.units.filter((unit) => isObject(unit) && unit.detected === key).map((unit) => `unit ${unit.name} of deployment target ${entry.name}`) : []));
   let next;
   let replaced = null;
   if (command === "link") {
     const index = stack.instances.findIndex((entry) => isObject(entry) && entry.name === name);
-    if (index === -1) return refuse(`no saved app instance is named ${name}`);
-    if (savedProblems(stack.instances, index).length > 0) return refuse(`the saved answers of app instance ${name} are not valid: fix them with a save first`);
+    if (index === -1) return refuse(`no saved deployment target is named ${name}`);
+    if (savedProblems(stack.instances, index).length > 0) return refuse(`the saved answers of deployment target ${name} are not valid: fix them with a save first`);
     const units = stack.instances[index].units;
     const at = units.findIndex((unit) => unit.name === unitName);
-    if (at === -1) return refuse(`app instance ${name} has no unit named ${unitName}`);
+    if (at === -1) return refuse(`deployment target ${name} has no unit named ${unitName}`);
     const kind = UNIT_KIND_OF[key.split(":")[0]];
     if (units[at].kind !== kind) return refuse(`unit ${unitName} is a ${units[at].kind}; this detected unit can only be a ${kind}`);
     // One detected unit may be in two app instances (one image in staging and in production), never twice in one.
     const twin = units.find((unit, other) => other !== at && unit.detected === key);
-    if (twin) return refuse(`unit ${twin.name} of app instance ${name} is already linked to it`);
+    if (twin) return refuse(`unit ${twin.name} of deployment target ${name} is already linked to it`);
     replaced = units[at].detected && units[at].detected !== key ? units[at].detected : null;
     const instances = stack.instances.map((entry, other) => (other === index ? { ...entry, units: units.map((unit, i) => (i === at ? { ...unit, detected: key } : unit)) } : entry));
     // A link is the person's newer word: the key leaves not_mine.
@@ -312,7 +391,7 @@ function saveKey(root, file, command, options, json) {
     fail(plain(redacted(String(error instanceof Error ? error.message : error))));
   }
   const said = command === "link"
-    ? `unit ${unitName} of app instance ${name} is linked to the detected unit ${key}${replaced ? `, in place of ${replaced}` : ""}`
+    ? `unit ${unitName} of deployment target ${name} is linked to the detected unit ${key}${replaced ? `, in place of ${replaced}` : ""}`
     : `the detected unit ${key} is saved as not yours: detect will not offer it again`;
   console.log(json ? JSON.stringify({ saved: true, file: redacted(file), key, ...(command === "link" ? { instance: redacted(name), unit: redacted(unitName), replaced } : { not_mine: true }) }, null, 2)
     : `Saved ${plain(path.relative(root, file))}: ${plain(redacted(said))}.`);
@@ -331,7 +410,7 @@ function repositoryFile(argument) {
 
 function main(argv) {
   const json = argv.includes("--json");
-  const rest = argv.filter((arg) => arg !== "--json");
+  const rest = targetArgs(argv.filter((arg) => arg !== "--json"), USAGE);
   const [command, repository, ...options] = rest;
   const { root, file } = repositoryFile(repository);
 
@@ -347,7 +426,7 @@ function main(argv) {
     const refs = refProblems(stack.instances);
     const instances = stack.instances.map((instance, index) => {
       const problems = [...validate({ instance: stripRefs(instance) }).problems, ...refs[index]];
-      return redacted({ ...known(instance), open_questions: problems.length === 0 ? openQuestions(instance) : [], refinements: problems.length === 0 ? refinements(instance) : [], problems });
+      return redacted({ ...known(instance), target: problems.length === 0 ? targetSummary(instance) : null, open_questions: problems.length === 0 ? openQuestions(instance) : [], refinements: problems.length === 0 ? refinements(instance) : [], problems });
     });
     console.log(json ? JSON.stringify({ file: redacted(file), instances }, null, 2) : instances.map((instance) => describeShown(instance)).join("\n\n"));
     process.exitCode = instances.some((instance) => instance.problems.length > 0) ? 1 : 0;
@@ -367,7 +446,13 @@ function main(argv) {
   }
   // A bom-ref in the draft is refused before the saved answers fill it in.
   const own = validate(draft).problems.filter((problem) => problem.includes("bom_ref"));
-  const checked = (stack) => (own.length > 0 ? { instance: null, problems: own } : validate(filled(draft, stack)));
+  const checked = (stack) => {
+    if (own.length > 0) return { instance: null, problems: own };
+    const result = validate(filled(draft, stack));
+    if (!result.instance) return result;
+    const refusals = targetRefusals(result.instance, stack);
+    return refusals.length > 0 ? { instance: null, problems: refusals } : result;
+  };
   const refuse = (problems) => {
     const shown = redacted(problems);
     console.log(json ? JSON.stringify({ saved: false, problems: shown }, null, 2) : ["The draft was not saved:", ...shown.map((problem) => `  - ${plain(problem)}`)].join("\n"));
@@ -381,11 +466,13 @@ function main(argv) {
   const stack = readStack(file);
   if (expect) {
     const current = (stack?.instances ?? []).find((entry) => entry?.name === draft?.instance?.name);
-    if (!current || instanceHash(current) !== expect) return refuse(["the saved answers of this app instance changed after they were read: nothing was written over them"]);
+    if (!current || instanceHash(current) !== expect) return refuse(["the saved answers of this deployment target changed after they were read: nothing was written over them"]);
   }
   const { instance, problems } = checked(stack);
   if (!instance) return refuse(problems);
   const { saved, ...next } = merge(stack, instance);
+  const declineProblems = newDeclines(root, saved, stack);
+  if (declineProblems.length > 0) return refuse(declineProblems);
   // Written whole, then renamed into place, through real folders only (files.mjs).
   try {
     writeInside(root, [FILE], `${JSON.stringify(next, null, 2)}\n`);

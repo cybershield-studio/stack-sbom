@@ -51,7 +51,7 @@
       "route": "B",
       "evidence": "running",
       "collects": "the running image, read by its digest from the registry, by Syft on this machine",
-      "needs": "Docker on that host, usable without sudo, and Syft on this machine",
+      "needs": "Docker on that host, usable without sudo, and Syft on this machine: installed, or downloaded by the skill with your yes",
       "probes": [
         "host_reachable",
         "docker_present",
@@ -71,7 +71,7 @@
       "route": "J",
       "evidence": "running",
       "collects": "the image ECS runs, or will start next, read by its digest from its registry by Syft on this machine; for an image in ECR, with a registry token the AWS CLI gives for that one read",
-      "needs": "the AWS CLI on this machine, signed in to a profile that can read the ECS service or schedule, the stack when you name one, and the image in ECR; and Syft on this machine",
+      "needs": "the AWS CLI on this machine, signed in to a profile that can read the ECS service or schedule, the stack when you name one, and the image in ECR; and Syft on this machine: installed, or downloaded by the skill with your yes",
       "probes": [
         "aws_cli_here",
         "aws_signed_in",
@@ -237,12 +237,12 @@
       }
     },
     "syft_here": {
-      "question": "Is Syft on this machine, at the tested version or newer?",
+      "question": "Can Syft run here: installed at the tested version or newer, or downloaded by the skill?",
       "no": {
         "result": "not supported",
         "code": "no_access",
-        "reason": "Syft is missing, or older than the tested version",
-        "fix": "install Syft (brew install syft, or the release from github.com/anchore/syft) at the tested version or newer"
+        "reason": "Syft is missing, or older than the tested version, and the skill has not downloaded it",
+        "fix": "on macOS or Linux, say yes to the download of Syft at the tested version to your cache folder (node scripts/syft.mjs --download); or install Syft (brew install syft, or the release from github.com/anchore/syft) at the tested version or newer"
       },
       "newer": "Syft is newer than the tested version: the run goes on, and the summary says so"
     },
@@ -258,5 +258,40 @@
   "checks_at_collection": {
     "registry_read": "whether this machine can read each running image from its registry, by its digest, with the login it holds: checked when collecting, because it needs the image names, which the probes do not bring back",
     "lockfile_read": "whether the lockfile reads, with an exact version for each package: the probe finds it by its name only; it is read when collecting"
+  },
+  "syft_download": {
+    "about": "The Syft the skill downloads, with the person's yes, when none is installed at the tested version (scripts/syft.mjs). Written by scripts/deployed-stack-sbom/syft-pins.mjs from the release's checksum file: never edit by hand.",
+    "version": "1.55.0",
+    "release": "https://github.com/anchore/syft/releases/download/v1.55.0/",
+    "files": {
+      "darwin-arm64": {
+        "archive": "syft_1.55.0_darwin_arm64.tar.gz",
+        "archive_sha256": "1217c258bd5eb91ef3189cf22a82e02f9cac07e4ce934350f428e93aff674625",
+        "archive_size": 28090287,
+        "program_sha256": "55a63db797b2a060aa56c7a03991bb11084e01ed4e3863df12370d74e84b4821",
+        "program_size": 85254439
+      },
+      "darwin-x64": {
+        "archive": "syft_1.55.0_darwin_amd64.tar.gz",
+        "archive_sha256": "e2e5831cbabaec9a36fe65c34755c1113982c842a685edce3ce0b54a0ded8003",
+        "archive_size": 30658726,
+        "program_sha256": "8a16b906c8533cf975d64aef9f696f6c83c858a1de8732e58e3f0b57805484e1",
+        "program_size": 90893701
+      },
+      "linux-arm64": {
+        "archive": "syft_1.55.0_linux_arm64.tar.gz",
+        "archive_sha256": "929bd163db2d7cd2255d3bcb8967208079813d7b46b0c952f7b794d8e2c7d304",
+        "archive_size": 28485268,
+        "program_sha256": "4f8068b25551a42991a292a42078519fdc739a97a6f6310e1dcf1367a258c1c2",
+        "program_size": 85983394
+      },
+      "linux-x64": {
+        "archive": "syft_1.55.0_linux_amd64.tar.gz",
+        "archive_sha256": "bb65249542db5fedeeb4d3f9b018b75e7264dbfbbb10486f044581a92f90490d",
+        "archive_size": 31198534,
+        "program_sha256": "64c9631c3560336c55c549df0de08cd577d02399c9de807ac390960a4ed5c351",
+        "program_size": 92582050
+      }
+    }
   }
 }
