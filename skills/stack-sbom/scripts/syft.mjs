@@ -14,10 +14,10 @@
  * - `--download` is the person's yes. It downloads the release archive for
  *   this machine from `syft_download.release`, checks it against the SHA-256
  *   pinned in `routes.json` (taken from the release's checksum file by
- *   `scripts/deployed-stack-sbom/syft-pins.mjs`), unpacks only the `syft`
+ *   `scripts/stack-sbom/syft-pins.mjs`), unpacks only the `syft`
  *   program with the system's `tar`, checks the program against its own
  *   pinned hash, and keeps it as
- *   `deployed-stack-sbom/syft/<version>/syft` in the user's cache folder,
+ *   `stack-sbom/syft/<version>/syft` in the user's cache folder,
  *   beside Grype's database. Nothing is installed: no system path, no change
  *   to `PATH`, no package manager. Delete the folder to remove it.
  * - The kept copy is checked against its pinned hash before each use: a
@@ -37,6 +37,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compareVersions } from "./capability.mjs";
+import { SKILL_NAME } from "./files.mjs";
 import { fail, plain, redacted } from "./cli.mjs";
 
 const USAGE = "Usage: node scripts/syft.mjs (--status | --download) [--json]";
@@ -59,7 +60,7 @@ export function skillCache(env = process.env, platform = process.platform, home 
     : platform === "darwin" ? path.join(home, "Library", "Caches")
       : platform === "win32" ? (env.LOCALAPPDATA || path.join(home, "AppData", "Local"))
         : path.join(home, ".cache");
-  return path.join(cache, "deployed-stack-sbom");
+  return path.join(cache, SKILL_NAME);
 }
 
 /** The pinned file for this machine, or null when none is offered (Windows, another architecture). */
@@ -68,7 +69,7 @@ export function pinFor(platform = process.platform, arch = process.arch, routes 
   return routes.syft_download.files?.[`${platform}-${arch}`] ?? null;
 }
 
-/** Where the downloaded program is kept: `<cache>/deployed-stack-sbom/syft/<version>/syft`. */
+/** Where the downloaded program is kept: `<cache>/stack-sbom/syft/<version>/syft`. */
 export const downloadedProgram = (cache = skillCache(), version = ROUTES.syft_tested) => path.join(cache, "syft", version, "syft");
 
 const sha256File = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
@@ -124,7 +125,7 @@ function trustedCache(cache) {
   }
 }
 
-/** The skill's three folders above the program, from the top: `deployed-stack-sbom`, `syft`, `<version>`. */
+/** The skill's three folders above the program, from the top: `stack-sbom`, `syft`, `<version>`. */
 const foldersOf = (program) => {
   const version = path.dirname(program);
   const syft = path.dirname(version);

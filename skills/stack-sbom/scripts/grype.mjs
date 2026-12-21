@@ -15,7 +15,7 @@
  * - Grype installed with no database yet: it stops and exits 3 unless
  *   `--download`, the person's yes to that download.
  * - It runs `export.mjs` first, then Grype once for each part's file, with
- *   that part's distribution, and writes `.deployed-stack-sbom/grype/<app
+ *   that part's distribution, and writes `.stack-sbom/grype/<app
  *   instance>/`: Grype's JSON for each part and one `findings.json`, each
  *   finding once when two of Grype's matchers report it. The second form
  *   writes beside the export in `<folder>`; the comparison scripts use it.
@@ -27,10 +27,10 @@
  *   by the digest of its multi-arch index. The container gets the part's
  *   file read-only and one database folder for Grype's database, shared
  *   by every repository on this machine (the owner, 2026-12-10: one 3.5 GB
- *   copy, not one in each repository): `deployed-stack-sbom/grype-db/` in
+ *   copy, not one in each repository): `stack-sbom/grype-db/` in
  *   the user's cache folder (`$XDG_CACHE_HOME`, else `~/Library/Caches` on
  *   a Mac, `~/.cache` elsewhere), the one place it writes outside
- *   `.deployed-stack-sbom/`, as an installed Grype keeps its own in its
+ *   `.stack-sbom/`, as an installed Grype keeps its own in its
  *   cache. Nothing else: no Docker socket, no repository, no
  *   credential. It runs as the person's own user, with a private `/tmp` in
  *   memory: the image's own is not writable for that user. `TMPDIR` is the
@@ -64,7 +64,7 @@ import { fileURLToPath } from "node:url";
 import { MAX_BYTES, coverageRows, notCheckedRows, readAssetInventory, shrinkInventory } from "./reader.mjs";
 import { compareVersions } from "./capability.mjs";
 import { counted, fail, plain, redacted } from "./cli.mjs";
-import { folderInside, takeLockIn, writeInside } from "./files.mjs";
+import { FOLDER, SKILL_NAME, folderInside, takeLockIn, writeInside } from "./files.mjs";
 import { ownFolder } from "./export.mjs";
 import { findToken } from "./token.mjs";
 import { reportHtml } from "./grype-report.mjs";
@@ -204,7 +204,7 @@ export function localDatabase() {
 
 /**
  * The container's database folder, one for every repository on this machine:
- * `deployed-stack-sbom/grype-db/` in the user's cache folder.
+ * `stack-sbom/grype-db/` in the user's cache folder.
  * @param {Record<string, string | undefined>} [env]
  * @param {string} [platform]
  * @param {string} [home]
@@ -224,7 +224,7 @@ const shownFolder = (folder) => {
  * own, as they set it up: a link there is their choice (another disk), and
  * no repository can set it, so it is followed (Codex, shared database round
  * 2, a P1 declined: the link guards are against a scanned repository).
- * The skill's two folders in it, `deployed-stack-sbom` and `grype-db`, are
+ * The skill's two folders in it, `stack-sbom` and `grype-db`, are
  * each checked before the next is made, and never followed through a link:
  * the container mounts the last (Codex, shared database round 1). A folder
  * that cannot be made is said by its shown path, never Node's message with
@@ -523,9 +523,9 @@ async function main(argv) {
     outFolder = exportFolder;
     fullFile = args.file;
   } else {
-    exportFolder = path.join(root, ".deployed-stack-sbom", "export", record);
+    exportFolder = path.join(root, FOLDER, "export", record);
     outFolder = folderInside(root, ["grype", record]);
-    fullFile = path.join(root, ".deployed-stack-sbom", "out", `${record}.cdx.json`);
+    fullFile = path.join(root, FOLDER, "out", `${record}.cdx.json`);
   }
   const exportArgs = args.file ? ["--file", args.file, "--out", args.out] : [root, "--instance", args.instance, ...(args.names ? ["--names", args.names] : [])];
   const exported = spawnSync(process.execPath, [path.join(HERE, "export.mjs"), ...exportArgs, "--json"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -618,7 +618,7 @@ async function main(argv) {
     findings.push(...found);
     results.push({ name: unit.name, distro: unit.distro, ...countsOf(found) });
   }
-  const text = `${JSON.stringify({ about: "Grype's findings on the standard copy, one per part, package, version and id (deployed-stack-sbom, scripts/grype.mjs). More sensitive than the inventory: it says what is vulnerable. It stays on this machine.", grype: version ?? `container ${ROUTES.grype_image}`, findings }, null, 1)}\n`;
+  const text = `${JSON.stringify({ about: `Grype's findings on the standard copy, one per part, package, version and id (${SKILL_NAME}, scripts/grype.mjs). More sensitive than the inventory: it says what is vulnerable. It stays on this machine.`, grype: version ?? `container ${ROUTES.grype_image}`, findings }, null, 1)}\n`;
   if (root) writeInside(root, ["grype", record, "findings.json"], text);
   else {
     const temporary = path.join(outFolder, `.findings.json.${randomBytes(8).toString("hex")}.tmp`);
@@ -671,7 +671,7 @@ async function main(argv) {
   if (version === null) {
     lines.push("", `The database stays in ${shownFolder(database)} for the next run, shared by every repository on this machine. Delete the folder to remove it.`);
     // Before 2026-12-10 each repository kept its own copy.
-    if (containerDatabase(path.join(root ?? "", ".deployed-stack-sbom", "grype-db"))) lines.push("An older copy, from before the database was shared, is in .deployed-stack-sbom/grype-db/: delete that folder to free about 3.5 GB.");
+    if (containerDatabase(path.join(root ?? "", FOLDER, "grype-db"))) lines.push(`An older copy, from before the database was shared, is in ${FOLDER}/grype-db/: delete that folder to free about 3.5 GB.`);
   }
   else lines.push("", "Grype keeps its database in its own cache; the first run downloads it.");
   say(args.json, { ran: true, grype: version ?? ROUTES.grype_image, folder: outFolder, report: root ? path.join(outFolder, "report.html") : null, units: results, totals, offer }, lines);

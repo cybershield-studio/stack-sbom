@@ -1,4 +1,4 @@
-# deployed-stack-sbom
+# stack-sbom
 
 An agent skill that checks a CycloneDX SBOM (software bill of materials)
 before you upload it to [AppSec Watch](https://cybershieldstudio.com) by
@@ -12,7 +12,7 @@ Dockerfiles, lockfiles, platform files) and proposes the parts: a host, its
 containers, the application. It asks you what no file can say: where each
 part runs, whether the internet can reach each container and application,
 and whether you build each image.
-It saves your answers in `.deployed-stack-sbom/stack.json` in your
+It saves your answers in `.stack-sbom/stack.json` in your
 repository. The next run reuses them and asks only what is still open, or
 what changed in the repository. It never reads a `.env` file or the
 value of an environment variable.
@@ -113,7 +113,7 @@ installs nothing. To collect containers, Syft reads each image from its
 registry. With no Syft installed, the skill offers to download it once, and
 only on your yes: about 30 MB (about 90 MB on disk), the tested version,
 checked against the SHA-256 the skill pins and kept in
-`deployed-stack-sbom/syft/` in your cache folder, never on a system path.
+`stack-sbom/syft/` in your cache folder, never on a system path.
 When the person picks Grype after the build, Grype downloads its
 vulnerability database (about 220 MB, 3.5 GB on disk once unpacked), and,
 in Docker, its image (about 90 MB). Nothing else is downloaded.
@@ -155,9 +155,9 @@ unpacked) and matches locally. The skill says so before you choose, when
 the database is not here yet, and asks before the download. Without Grype but with Docker, the skill offers to run
 Grype once from its publisher's image, pinned by digest, after you say yes;
 its database is kept once for all your repositories, in
-`deployed-stack-sbom/grype-db/` in your cache folder (`~/Library/Caches` on
+`stack-sbom/grype-db/` in your cache folder (`~/Library/Caches` on
 a Mac, `~/.cache` on Linux), the one place the skill writes outside your
-repository's `.deployed-stack-sbom/`.
+repository's `.stack-sbom/`.
 For Grype or any other tool it writes a standard
 copy: one plain CycloneDX file for each part, with no `cybershield:*`
 property and no private value (`scripts/export.mjs`). The package list in
@@ -231,15 +231,15 @@ of your coding agent:
 
 | Agent | Folder for all projects |
 |---|---|
-| Claude Code | `~/.claude/skills/deployed-stack-sbom/` |
-| Codex | `~/.codex/skills/deployed-stack-sbom/` |
-| Antigravity | `~/.gemini/config/skills/deployed-stack-sbom/` |
-| OpenCode | `~/.config/opencode/skills/deployed-stack-sbom/` (it also reads `~/.claude/skills/`) |
+| Claude Code | `~/.claude/skills/stack-sbom/` |
+| Codex | `~/.codex/skills/stack-sbom/` |
+| Antigravity | `~/.gemini/config/skills/stack-sbom/` |
+| OpenCode | `~/.config/opencode/skills/stack-sbom/` (it also reads `~/.claude/skills/`) |
 
 For example, for Claude Code:
 
 ```bash
-cp -R deployed-stack-sbom ~/.claude/skills/
+cp -R stack-sbom ~/.claude/skills/
 ```
 
 Then start a new session and ask: "check this SBOM file: <path>".

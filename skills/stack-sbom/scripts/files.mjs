@@ -1,6 +1,6 @@
 /**
  * The one way the skill's scripts write a file of their own (design §6 rule
- * 1: nothing outside `<repository>/.deployed-stack-sbom/`).
+ * 1: nothing outside `<repository>/.stack-sbom/`).
  *
  * Every folder on the way from the repository must be a real folder, never
  * a link, and the file is written whole to a temporary file that is created
@@ -14,7 +14,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-export const FOLDER = ".deployed-stack-sbom";
+/** The skill's name: its working folder in each repository and its folder in the cache are named after it. */
+export const SKILL_NAME = "stack-sbom";
+
+/** The working folder in each repository: every path the scripts build into it starts here. */
+export const FOLDER = `.${SKILL_NAME}`;
 
 /**
  * What a person must not commit (design §5.5: `stack.json` may be committed,
@@ -27,7 +31,7 @@ export const FOLDER = ".deployed-stack-sbom";
 export const IGNORED = ["probes/", "parts/", "out/", "uploads/", "export/", "grype/", "grype-db/", "release/", "images/", "gap-report.txt", "*.draft.json", ".*.tmp", "*.lock"];
 
 /**
- * The folder `<root>/.deployed-stack-sbom/<...folders>`, made when missing,
+ * The folder `<root>/.stack-sbom/<...folders>`, made when missing,
  * each step a real folder, never a link. Throws an Error that says why.
  * The first time, it writes the folder's `.gitignore`.
  */
@@ -73,7 +77,7 @@ export function folderInside(root, folders) {
 }
 
 /**
- * Writes `text` to `<root>/.deployed-stack-sbom/<...parts>`. Returns the
+ * Writes `text` to `<root>/.stack-sbom/<...parts>`. Returns the
  * written path, or throws an Error whose message says why nothing was written.
  */
 export function writeInside(root, parts, text) {
@@ -92,7 +96,7 @@ export function writeInside(root, parts, text) {
 }
 
 /**
- * A lock of one name in `<root>/.deployed-stack-sbom/`, so that two runs on
+ * A lock of one name in `<root>/.stack-sbom/`, so that two runs on
  * one machine do not both change what one of them read (K13: several app
  * instances, repeated at the same time). Waits up to `waitMs`. Returns the
  * release function, or null when another run holds it.

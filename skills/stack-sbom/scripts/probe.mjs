@@ -20,7 +20,7 @@
  * standard input (design §5.8 item 1). No sudo, nothing written there. What
  * comes back is counts, categories and the container names the parts are
  * matched by: no image name, no package, no value of a variable. The facts are saved in
- * `<repository>/.deployed-stack-sbom/probes/<instance>.json`, the input of
+ * `<repository>/.stack-sbom/probes/<instance>.json`, the input of
  * the gap report.
  *
  * Exit: 0 every part supported, a provisional one included (its last check

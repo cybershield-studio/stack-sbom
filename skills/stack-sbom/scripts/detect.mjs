@@ -18,7 +18,7 @@
  * answers it sets each detected unit beside the saved units (§10.2): linked,
  * built for one, may be one, in no app instance yet, or not the person's;
  * and a saved unit whose file is gone or that no file describes. The only
- * saved-answers file it reads is `.deployed-stack-sbom/stack.json`.
+ * saved-answers file it reads is `.stack-sbom/stack.json`.
  *
  * Never read: a `.env` file, or the value of any environment variable. Of a
  * Compose file's `environment`, only the names are kept, to name the managed
@@ -39,6 +39,7 @@ import { readDockerfile, windowsImage } from "./dockerfile.mjs";
 import { privateKinds } from "./private-values.mjs";
 import { LOCKFILE_NAMES, lockfileCandidates } from "./lockfile.mjs";
 import { parseDocument } from "./yaml.mjs";
+import { FOLDER, SKILL_NAME } from "./files.mjs";
 
 const USAGE = "Usage: node scripts/detect.mjs <repository> [--json]";
 
@@ -175,6 +176,20 @@ const DOCKERFILE = /^(?:Dockerfile(?:\.[\w.-]+)?|[\w.-]+\.Dockerfile)$/;
 /** `deploy.sh`, `deploy-staging.sh`, `scripts/deploy_frontend.py`: the word, not a longer one (`deployed-…`), and not a test. */
 const DEPLOY_SCRIPT = /(?:^|[-_.])deploy(?:[-_.]|$)/i;
 const TEST_FILE = /\.(?:test|spec)\.[a-z]+$/;
+
+/**
+ * The skill's name before release 14. A deploy hook or GitHub Action copied
+ * from that release names it, and keeps working only while the old skill
+ * folder stays in that repository (rename hand-off §3). Such a copy is named
+ * to the person, who replaces it with the one in `assets/`; this script
+ * never changes the file.
+ */
+const OLD_NAME = "deployed-stack-sbom";
+const WORKFLOW_FILE = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+/** A script in any language a deploy is written in: the hook line may be in any of them. */
+const SCRIPT_FILE = /\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl|ps1)$/;
+/** The skill's own folder, old or new, when it was copied into the repository: its files name the old name, and are not copies to replace. */
+const IN_SKILL = new RegExp(`(?:^|/)(?:${OLD_NAME}|${SKILL_NAME})/`);
 
 /** A folder name that is, or holds as a word, one of these is a test folder: `_integration-test`, `e2e`; never `latest` or `contest`. */
 const PURPOSE_WORDS = { test: "looks like a test file", development: "looks like local development" };
@@ -490,6 +505,7 @@ function detect(root) {
   const deployScripts = [];
   const platformBuilds = new Map();
   const buildFiles = [];
+  const oldCopies = [];
   for (const file of files) {
     const build = BUILD_SYSTEMS.find(({ test }) => test(file.name));
     if (build) buildFiles.push({ path: file.path, system: build.system, lockfiles: build.lockfiles });
@@ -533,6 +549,12 @@ function detect(root) {
       const proxy = PROXY_FILES.find(({ test }) => test(file.name, file.folder));
       if (proxy) proxies.push({ path: file.path, kind: proxy.kind });
       else if (DEPLOY_SCRIPT.test(file.name) && !TEST_FILE.test(file.name) && (/\.(?:sh|mjs|js|ts|py)$/.test(file.name) || /^\.github\/workflows\//.test(file.path))) deployScripts.push(file.path);
+    }
+    // A workflow, or a script the hook line may have been added to, that still names the old skill: a script in
+    // any language, or a file with no extension that is named deploy or starts with `#!`, whatever its name.
+    if (!IN_SKILL.test(file.path) && (WORKFLOW_FILE.test(file.path) || SCRIPT_FILE.test(file.name) || !file.name.includes("."))) {
+      const text = readText(root, file);
+      if (text?.includes(OLD_NAME) && (file.name.includes(".") || DEPLOY_SCRIPT.test(file.name) || text.startsWith("#!"))) oldCopies.push(file.path);
     }
   }
 
@@ -619,7 +641,7 @@ function detect(root) {
   return {
     partial, lockfiles, dockerfiles, alternatives, startWith, compose: compose.map(({ path: where, services, partial: part }) => ({ path: where, services: services.length, partial: part })), platforms, proxies, deployScripts, stacks,
     detectedUnits: units.map(({ builds: _builds, folder: _folder, platform: _platform, guess: _guess, ...rest }) => rest), savedUnits,
-    targets: found.targets, fastPath: fastPathOf(found.targets), unexplained: found.unexplained, notDeployment: found.notDeployment, notRead,
+    targets: found.targets, fastPath: fastPathOf(found.targets), unexplained: found.unexplained, notDeployment: found.notDeployment, notRead, oldCopies,
   };
 }
 
@@ -920,7 +942,7 @@ function builderDoubts(image, savedUnits, unlinked) {
 
 /** The saved answers, when there are any: the app instances, the keys the person said are not theirs, or why they cannot be compared. */
 function readSaved(root) {
-  const folder = path.join(root, ".deployed-stack-sbom");
+  const folder = path.join(root, FOLDER);
   const file = path.join(folder, "stack.json");
   let text;
   try {
@@ -1304,6 +1326,7 @@ function printText(root, out) {
   list("Platform files", out.platforms, (file) => `${file.path}: ${file.platform}`);
   list("Reverse-proxy files", out.proxies, (file) => `${file.path}: ${file.kind}`);
   list("Deploy scripts", out.deployScripts, (file) => file);
+  list(`Copied from the skill's old name, ${OLD_NAME} (replace each with the new copy in assets/; this script changed nothing)`, out.oldCopies, (file) => file);
   if (out.stacks.length === 0) lines.push("", "No stack proposed: no Compose file with services and no platform file.");
   for (const stack of out.stacks) {
     const doubt = stack.purpose ? ` (${PURPOSE_WORDS[stack.purpose.purpose]}: ${plain(stack.purpose.basis)}; listed last, and the person can still pick it)` : "";

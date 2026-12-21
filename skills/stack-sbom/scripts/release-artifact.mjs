@@ -35,7 +35,7 @@
  * - `--none`: the person gives no file. The unit is saved, and collected
  *   as not collected, `no_access`.
  *
- * Everything is kept in `<repository>/.deployed-stack-sbom/release/`, which
+ * Everything is kept in `<repository>/.stack-sbom/release/`, which
  * the folder's `.gitignore` keeps out of a commit. The script prints the
  * unit to save. With `--target`, the unit joins that deployment target
  * (what runs and a release are separate units, decision 34); without, the

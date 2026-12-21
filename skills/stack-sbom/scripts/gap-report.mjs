@@ -6,7 +6,7 @@
  *   node scripts/gap-report.mjs <repository> --target <name> [--json]
  *
  * Reads the last probe record (`scripts/probe.mjs`). Writes the report to
- * `<repository>/.deployed-stack-sbom/gap-report.txt` and prints it, with a
+ * `<repository>/.stack-sbom/gap-report.txt` and prints it, with a
  * `mailto:` link that holds the same text. It sends nothing: the person's
  * mail program does, if they choose (design §12, decision 13).
  *
@@ -21,7 +21,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { partsKey, writeInside } from "./files.mjs";
+import { FOLDER, SKILL_NAME, partsKey, writeInside } from "./files.mjs";
 import path from "node:path";
 import { privateKinds } from "./private-values.mjs";
 import { fail, onlyArgument, plain } from "./cli.mjs";
@@ -29,10 +29,9 @@ import { loadInstance, recordName } from "./session.mjs";
 import { targetArgs } from "./cli.mjs";
 
 const USAGE = "Usage: node scripts/gap-report.mjs <repository> --target <name> [--json]";
-const FOLDER = ".deployed-stack-sbom";
 /** Where a report goes while only testers use the skill (design §5.16). */
 const RECIPIENT = "support@cybershieldstudio.com";
-const SUBJECT = "deployed-stack-sbom gap report";
+const SUBJECT = `${SKILL_NAME} gap report`;
 
 
 
@@ -43,7 +42,7 @@ const release = (os) => (os?.id ? `${os.id.replace(/[^a-z0-9._-]/g, "")} ${Strin
 function reportLines(record) {
   const { facts, plan } = record;
   const lines = [
-    "deployed-stack-sbom gap report",
+    SUBJECT,
     "",
     `This machine: ${facts.local?.platform ?? "unknown"}; Syft ${facts.local?.syft ?? "not found"}${facts.local?.syft_way === "downloaded" ? ", downloaded by the skill" : ""} (tested ${plan.syft?.tested ?? "?"})`,
     `Command list: ${String(record.hash ?? "").slice(0, 12)}`,

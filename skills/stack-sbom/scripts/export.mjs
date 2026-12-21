@@ -8,8 +8,8 @@
  *   node scripts/export.mjs <repository> --target <name> [--names keep|neutral] [--json]
  *   node scripts/export.mjs --file <inventory.cdx.json> --out <folder> [--names keep|neutral] [--json]
  *
- * The first form reads `.deployed-stack-sbom/out/<instance>.cdx.json` and
- * writes `.deployed-stack-sbom/export/<instance>/`. The second reads any
+ * The first form reads `.stack-sbom/out/<instance>.cdx.json` and
+ * writes `.stack-sbom/export/<instance>/`. The second reads any
  * asset inventory and writes to the folder named (the comparison scripts).
  *
  * - An allow-list (`ALLOWED`): only the fields it names are written. A field
@@ -34,7 +34,7 @@ import { fileURLToPath } from "node:url";
 import { MAX_BYTES, UNIT_KIND_LABEL, readAssetInventory, shrinkInventory, unitKind } from "./reader.mjs";
 import { findPrivate, privateKinds } from "./private-values.mjs";
 import { counted, fail, plain, redacted } from "./cli.mjs";
-import { folderInside, writeInside } from "./files.mjs";
+import { FOLDER, SKILL_NAME, folderInside, writeInside } from "./files.mjs";
 import { targetArgs } from "./cli.mjs";
 
 const USAGE = [
@@ -391,13 +391,13 @@ function clear(folder) {
 }
 
 /**
- * `.deployed-stack-sbom/<parts>` in `root` when every step of it is a
+ * `.stack-sbom/<parts>` in `root` when every step of it is a
  * folder, not a link; otherwise null. A refusal clears only such a folder:
  * through a link it would remove files outside the skill's folder.
  */
 export function ownFolder(root, parts) {
   let current = root;
-  for (const part of [".deployed-stack-sbom", ...parts]) {
+  for (const part of [FOLDER, ...parts]) {
     current = path.join(current, part);
     try {
       if (!lstatSync(current).isDirectory()) return null;
@@ -467,16 +467,16 @@ async function main(argv) {
     const instance = loadInstance(root, args.instance);
     const record = recordName(instance);
     parts = ["export", record];
-    folder = path.join(root, ".deployed-stack-sbom", ...parts);
+    folder = path.join(root, FOLDER, ...parts);
     try {
-      input = readFileSync(path.join(root, ".deployed-stack-sbom", "out", `${record}.cdx.json`), "utf8");
+      input = readFileSync(path.join(root, FOLDER, "out", `${record}.cdx.json`), "utf8");
     } catch {
       // The last export would pass for this file's.
       clearLast(root, parts, folder);
       fail("No built file for this deployment target: run scripts/build.mjs first.");
     }
     // From the repository, as every command the skill prints.
-    shownFolder = path.join(".deployed-stack-sbom", ...parts);
+    shownFolder = path.join(FOLDER, ...parts);
   }
 
   const result = exportInventory(input, { names: args.names });
@@ -496,7 +496,7 @@ async function main(argv) {
   }
 
   const index = {
-    about: "The standard copy of one asset inventory: one CycloneDX file for each unit, with no CyberShield property and no private value (deployed-stack-sbom, scripts/export.mjs). The package list is still sensitive. This index stays on this machine: it maps each file to its unit in the full file.",
+    about: `The standard copy of one asset inventory: one CycloneDX file for each unit, with no CyberShield property and no private value (${SKILL_NAME}, scripts/export.mjs). The package list is still sensitive. This index stays on this machine: it maps each file to its unit in the full file.`,
     names: args.names,
     units: result.index.map((row) => ({ ...row, ...(row.file ? { grype: grypeCommand(path.join(shownFolder, row.file), row.distro) } : {}) })),
     left_out: result.leftOut,

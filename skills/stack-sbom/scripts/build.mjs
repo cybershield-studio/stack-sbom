@@ -25,7 +25,7 @@
  * `application_label`, when they offered one, and `data_kinds` only when the
  * person said the file may name them.
  *
- * Writes `<repository>/.deployed-stack-sbom/out/<instance>.cdx.json`. Then run
+ * Writes `<repository>/.stack-sbom/out/<instance>.cdx.json`. Then run
  * `check.mjs` and `privacy.mjs` on it, as for any file.
  *
  * Exit: 0 written, 1 nothing collected (no file: the gap report is the
@@ -37,7 +37,7 @@ import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { clipStep, originLayer, splitLayers, stepLine } from "./layers.mjs";
 import { osComponent, purlOf } from "./host-packages.mjs";
-import { answersKey, declinesKey, partsKey, writeInside } from "./files.mjs";
+import { FOLDER, SKILL_NAME, answersKey, declinesKey, partsKey, writeInside } from "./files.mjs";
 import { privateKinds } from "./private-values.mjs";
 import { npmPurl, pairOf } from "./lockfile.mjs";
 import { checkable, toolOf } from "./reader.mjs";
@@ -434,7 +434,7 @@ function main(argv) {
   rest.splice(at, 2);
   const root = path.resolve(onlyArgument(rest, USAGE));
   const instance = loadInstance(root, name);
-  const folder = path.join(root, ".deployed-stack-sbom", "parts", recordName(instance));
+  const folder = path.join(root, FOLDER, "parts", recordName(instance));
   let collection;
   try {
     collection = JSON.parse(readFileSync(path.join(folder, "collection.json"), "utf8"));
@@ -447,7 +447,7 @@ function main(argv) {
   // The collection made after the latest probe, and no other: an older one would describe what ran then (Codex, K3 round 1).
   let probe = null;
   try {
-    probe = JSON.parse(readFileSync(path.join(root, ".deployed-stack-sbom", "probes", `${recordName(instance)}.json`), "utf8"));
+    probe = JSON.parse(readFileSync(path.join(root, FOLDER, "probes", `${recordName(instance)}.json`), "utf8"));
   } catch {
     probe = null;
   }
@@ -456,8 +456,8 @@ function main(argv) {
   const lockless = instance.units.filter((unit) => collection.units?.[unit.name]?.status === "collected" && collection.units[unit.name].lock_error);
   if (lockless.length > 0 && !withoutLockfile) {
     // The last run's file goes too: it would pass for this run's (Codex, K6 round 5).
-    rmSync(path.join(root, ".deployed-stack-sbom", "out", `${recordName(instance)}.cdx.json`), { force: true });
-    rmSync(path.join(root, ".deployed-stack-sbom", "out", `${recordName(instance)}.build.json`), { force: true });
+    rmSync(path.join(root, FOLDER, "out", `${recordName(instance)}.cdx.json`), { force: true });
+    rmSync(path.join(root, FOLDER, "out", `${recordName(instance)}.build.json`), { force: true });
     fail([
       "No file written: the lockfile of these parts was not added, so the packages their app bundles would be missing:",
       ...lockless.map((unit) => `  - ${plain(redacted(unit.name))}: ${plain(redacted(collection.units[unit.name].lock_error))}`),
@@ -529,8 +529,8 @@ function main(argv) {
   // Nothing collected: no file, which the reader would refuse anyway; the gap report says why (design §5.15).
   if (!summary.some((entry) => entry.status === "collected" && entry.packages > 0)) {
     // The last run's file goes too: it would pass for this run's (Codex, K3 round 5).
-    rmSync(path.join(root, ".deployed-stack-sbom", "out", `${recordName(instance)}.cdx.json`), { force: true });
-    rmSync(path.join(root, ".deployed-stack-sbom", "out", `${recordName(instance)}.build.json`), { force: true });
+    rmSync(path.join(root, FOLDER, "out", `${recordName(instance)}.cdx.json`), { force: true });
+    rmSync(path.join(root, FOLDER, "out", `${recordName(instance)}.build.json`), { force: true });
     const shown = redacted(summary);
     // Each entry's notes too, as when a file is written (Codex, K17 round 4).
     // Nothing ran and nothing was a gap: the order of collection goes on (decision 32), and there is no gap to report.
@@ -556,7 +556,7 @@ function main(argv) {
     metadata: {
       // When the parts were read, not when the file was written (guide §6.6 step 7).
       timestamp: collection.at,
-      tools: { components: [{ type: "application", name: "deployed-stack-sbom" }, ...(collection.syft ? [{ type: "application", name: "syft", version: collection.syft }] : [])] },
+      tools: { components: [{ type: "application", name: SKILL_NAME }, ...(collection.syft ? [{ type: "application", name: "syft", version: collection.syft }] : [])] },
       component: { "bom-ref": instance.bom_ref, type: "application", name: instance.address ?? instance.name, ...(rootProperties.length > 0 ? { properties: rootProperties } : {}) },
     },
     components: units,

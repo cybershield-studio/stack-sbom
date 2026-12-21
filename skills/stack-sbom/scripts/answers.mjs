@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * The saved answers (skill design §5.4, §5.5):
- * `<repository>/.deployed-stack-sbom/stack.json`, one entry for each app
+ * `<repository>/.stack-sbom/stack.json`, one entry for each app
  * instance, so that a later run asks nothing.
  *
  *   node scripts/answers.mjs show <repository> [--json]
@@ -14,7 +14,7 @@
  * `bom-ref` of the instance and of each unit from the last save, so the next
  * file has the same identities and the upload's diff stays true (design §6,
  * §11 item 4). It writes nothing else, and nothing outside
- * `.deployed-stack-sbom/`.
+ * `.stack-sbom/`.
  *
  * `link` saves that one unit of a saved target came from a unit
  * `detect.mjs` found, once the person says so: the next `detect` says it as
@@ -36,7 +36,7 @@
  */
 
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { takeLock, writeInside } from "./files.mjs";
+import { FOLDER, takeLock, writeInside } from "./files.mjs";
 import path from "node:path";
 import { AWS_ECS_KEYS } from "./aws-ecs.mjs";
 import { fail, plain, redacted, targetArgs } from "./cli.mjs";
@@ -52,7 +52,6 @@ const USAGE = [
   "       node scripts/answers.mjs not-mine <repository> --detected <key> [--json]",
 ].join("\n");
 const VERSION = 1;
-const FOLDER = ".deployed-stack-sbom";
 const FILE = "stack.json";
 
 /** `Shop.example.com` → `shop.example.com`; `my app` → `my-app`. A readable, stable part of a `bom-ref`. */

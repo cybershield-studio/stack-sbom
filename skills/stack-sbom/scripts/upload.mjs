@@ -32,7 +32,7 @@
  *   upload, and the person chooses. An id saved before K13 has no address:
  *   it is used as before, and this upload saves the address with it.
  *
- * Writes `<repository>/.deployed-stack-sbom/uploads/<instance>.json`: the
+ * Writes `<repository>/.stack-sbom/uploads/<instance>.json`: the
  * asset's id and address, the file's sha256, and the units it held with
  * packages.
  *
@@ -45,7 +45,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { answersKey, partsKey, writeInside } from "./files.mjs";
+import { FOLDER, answersKey, partsKey, writeInside } from "./files.mjs";
 import { findPrivate } from "./private-values.mjs";
 import { readAssetInventory } from "./reader.mjs";
 import { findToken, storeCommand } from "./token.mjs";
@@ -123,9 +123,9 @@ async function main(argv) {
 
   // The file of the current collection only.
   const record = recordName(instance);
-  const collection = readJson(path.join(root, ".deployed-stack-sbom", "parts", record, "collection.json"));
+  const collection = readJson(path.join(root, FOLDER, "parts", record, "collection.json"));
   const fileName = `${record}.cdx.json`;
-  const file = path.join(root, ".deployed-stack-sbom", "out", fileName);
+  const file = path.join(root, FOLDER, "out", fileName);
   let text;
   try {
     text = readFileSync(file, "utf8");
@@ -140,8 +140,8 @@ async function main(argv) {
     document = null;
   }
   // The file of the latest collection, made after the latest probe, unchanged since it was built (Codex, K5 round 1).
-  const built = readJson(path.join(root, ".deployed-stack-sbom", "out", `${record}.build.json`));
-  const probe = readJson(path.join(root, ".deployed-stack-sbom", "probes", `${record}.json`));
+  const built = readJson(path.join(root, FOLDER, "out", `${record}.build.json`));
+  const probe = readJson(path.join(root, FOLDER, "probes", `${record}.json`));
   const current = collection && built && probe && typeof collection.id === "string"
     && collection.parts === partsKey(instance) && built.collection === collection.id
     && collection.probe_at === probe.at && probe.parts === partsKey(instance)
@@ -171,7 +171,7 @@ async function main(argv) {
   }
 
   // Units the last upload held with packages and this file holds without (design §12 decision 14).
-  const uploadsFile = path.join(root, ".deployed-stack-sbom", "uploads", `${record}.json`);
+  const uploadsFile = path.join(root, FOLDER, "uploads", `${record}.json`);
   // An upload record that exists must read, and be this instance's: one that does not would switch the guard off (Codex, K5 round 1).
   // Its address must be one the upload would write: another spelling would hide the record (Codex, K13 round 3).
   const recorded = existsSync(uploadsFile) ? readJson(uploadsFile) : null;

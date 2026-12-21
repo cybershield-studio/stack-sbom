@@ -33,7 +33,7 @@
  * §6.7). Both are read with `git show`: no checkout, nothing run.
  *
  * Everything collected stays on this machine, in
- * `<repository>/.deployed-stack-sbom/parts/<instance>/`: the facts name
+ * `<repository>/.stack-sbom/parts/<instance>/`: the facts name
  * images and registries, so the folder's `.gitignore` keeps them out of a
  * commit, and this script prints only what the privacy check lets through.
  * `build.mjs` makes the file from them.

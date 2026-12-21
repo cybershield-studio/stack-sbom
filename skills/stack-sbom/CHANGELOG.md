@@ -1,6 +1,7 @@
 # Changelog
 
-Every release of the `deployed-stack-sbom` skill, newest first. A release
+Every release of the `stack-sbom` skill, newest first. Releases 1 to 13
+were named `deployed-stack-sbom`. A release
 has a number and a date; installs follow the repository's commits, so there
 is no version string. Each release names the commit of the source
 repository it came from in `SOURCE.json`.
@@ -9,6 +10,69 @@ Changes not released yet are listed under **Unreleased**. A release moves
 them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
+
+## Release 14 (2026-12-21)
+
+### Changed
+
+- **The skill is renamed `stack-sbom`** (owner, 2026-12-20). It was
+  `deployed-stack-sbom`. A coding agent picks a skill by its description,
+  and the skill now also makes an SBOM of a release or a repository, so
+  "deployed" no longer covered what it does. The description still names a
+  deployed stack first.
+- The skill's description names a release and a repository, beside a
+  deployed stack, so a coding agent picks the skill when asked for an SBOM
+  of a release or a repository. The plugin's description says the same.
+- The working folder in each repository is `.stack-sbom/`. The skill does
+  not read `.deployed-stack-sbom/`: a repository with only the old folder
+  starts again with the questions. Step 3 below keeps your answers.
+- The skill's folder in your cache is `stack-sbom/`. Syft and Grype's
+  database are downloaded once more, after your yes, as on a first run.
+  You can then delete the old `deployed-stack-sbom/` folder in your cache.
+- The list of commands you approve names the new folder, so the skill asks
+  you to approve it once more.
+- The GitHub Action reads the repository variable `STACK_SBOM_APPROVED`.
+  It was `DEPLOYED_STACK_SBOM_APPROVED`.
+- The SBOM names the tool that made it as `stack-sbom`. AppSec Watch does
+  not read this name. Files uploaded before keep the old name.
+
+### Added
+
+- At the start of a run, the skill names each GitHub workflow or script
+  that still names `deployed-stack-sbom`, and offers the new copy
+  from `assets/`. It never changes the file.
+
+### To move to this release
+
+1. Remove the old plugin: run `/plugin uninstall
+   deployed-stack-sbom@deployed-stack-sbom`, then `/plugin marketplace
+   remove deployed-stack-sbom`.
+2. Add the new one: run `/plugin marketplace add
+   cybershield-studio/stack-sbom`, then `/plugin install
+   stack-sbom@stack-sbom`.
+3. In each repository you used the skill in, run
+   `mv .deployed-stack-sbom .stack-sbom` before the first run of this
+   release. This keeps your saved answers and the asset each one uploads
+   to. If you commit `stack.json` (the GitHub Action does), commit the
+   move too.
+4. If you copied the deploy hook or the GitHub Action, replace it with the
+   new copy in `assets/`, and point it at the new skill's folder. If you
+   copied the skill's folder into your repository (the GitHub Action
+   needs it there), copy the new one in as `skills/stack-sbom/`, and
+   delete `skills/deployed-stack-sbom/`. The list of commands names the
+   new folder, so its hash changes: approve it again. For the GitHub
+   Action, in `skills/stack-sbom/` in your repository, run
+   `node scripts/probe.mjs <repository> --target <name> --dry-run`, read
+   the command list, and save its new hash as the repository variable
+   `STACK_SBOM_APPROVED`. You can then delete the old variable,
+   `DEPLOYED_STACK_SBOM_APPROVED`.
+
+If you skip step 3, the skill asks its questions again, and question 9
+asks which asset the upload goes to. Give the asset id from AppSec Watch.
+If you answer "a new asset" instead, AppSec Watch refuses an asset with the
+same label, or a file with the same deployment target name, and names the
+asset you already have. A new asset is made only when you give the
+deployment target a different name and a different label.
 
 ## Release 13 (2026-12-20)
 

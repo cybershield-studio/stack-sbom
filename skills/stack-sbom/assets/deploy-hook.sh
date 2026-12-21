@@ -1,5 +1,5 @@
 #!/bin/sh
-# The repeat after a deploy (deployed-stack-sbom skill design §5.13).
+# The repeat after a deploy (stack-sbom skill design §5.13).
 #
 # Add one line at the end of your own deploy script, after the new image or
 # commit runs:
@@ -24,9 +24,9 @@
 
 skill=$(cd "$(dirname "$0")/.." && pwd) || exit 0
 if ! command -v node >/dev/null 2>&1; then
-  echo "deployed-stack-sbom: node is not on PATH; the asset inventory was not updated. The deploy is not affected." >&2
+  echo "stack-sbom: node is not on PATH; the asset inventory was not updated. The deploy is not affected." >&2
   exit 0
 fi
 node "$skill/scripts/repeat.mjs" "$@" \
-  || echo "deployed-stack-sbom: the asset inventory was not updated (see above). The deploy is not affected." >&2
+  || echo "stack-sbom: the asset inventory was not updated (see above). The deploy is not affected." >&2
 exit 0

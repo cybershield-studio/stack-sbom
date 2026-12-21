@@ -1,10 +1,10 @@
 ---
-name: deployed-stack-sbom
-description: "Describe a deployed stack (its host, containers and application) for an SBOM, and check a CycloneDX SBOM before uploading it to AppSec Watch: whether it would be accepted, what it holds, what will be compared, and whether it carries private data. Use when asked to make an SBOM of a deployed stack, or to check, validate or review an SBOM or asset inventory file."
+name: stack-sbom
+description: "Make a CycloneDX SBOM of a deployed stack (its host, containers and application) from what runs on a Linux server or in Docker, including Docker Desktop; or, before anything is deployed, of a release you name (a binary or archive, read and never run) or of a repository's lockfiles. Then check it before uploading it to AppSec Watch: whether it would be accepted, what it holds, what will be compared, and whether it carries private data. Use when asked to make or generate an SBOM or software inventory of a deployed stack, a server, containers, a release or a repository, or to check, validate or review an SBOM or asset inventory file."
 license: Apache-2.0
 ---
 
-# deployed-stack-sbom
+# stack-sbom
 
 This skill helps a person make an SBOM (software bill of materials) of the
 stack they run, and checks an SBOM file before they upload it to AppSec Watch.
@@ -16,7 +16,7 @@ folder, with Node.js 24 or later. Give each script the paths it needs:
   deployment targets its files show, the deployable units of each, and the
   clues for them, with the evidence and the route of each.
 - `scripts/answers.mjs` shows and saves the person's answers in
-  `<repository>/.deployed-stack-sbom/stack.json`: the deployment targets, their
+  `<repository>/.stack-sbom/stack.json`: the deployment targets, their
   units, and which detected unit each unit came from.
 - `scripts/probe.mjs <repository>` checks each part with fixed, read-only
   commands, here and over ssh, and says what can be collected.
@@ -40,8 +40,8 @@ folder, with Node.js 24 or later. Give each script the paths it needs:
 Follow these rules for the whole run.
 
 1. Read only. Do not change, move or delete the person's files. Write only
-   inside `<repository>/.deployed-stack-sbom/`; the two exceptions are in
-   `deployed-stack-sbom/` in the user's cache folder, kept once for every
+   inside `<repository>/.stack-sbom/`; the two exceptions are in
+   `stack-sbom/` in the user's cache folder, kept once for every
    repository: Grype's database for Docker (`grype-db/`), and Syft, when
    none is installed, downloaded after the person's yes (`syft/`). Install
    nothing. The downloads are Syft's read of each image, inside
@@ -388,6 +388,10 @@ Use this when the person asks for an SBOM of their deployed stack.
      and say what each adds: two separate apps can share service names too.
      Offer the units of the files they name first. Then offer the other
      files' units as the rest.
+   - "Copied from the skill's old name": a script or GitHub workflow
+     still names `deployed-stack-sbom`, from before release 14.
+     Name each file once, and offer the new copy of `assets/deploy-hook.sh`
+     or `assets/github-action.yml`. Never change the file yourself.
 4. For each deployment target, ask the questions about it in
    `references/questions.md` that are not saved, one at a time. Offer to
    skip the two optional ones. In the fast track, ask none: F1 and the
@@ -396,7 +400,7 @@ Use this when the person asks for an SBOM of their deployed stack.
    deployment target (questions 6 to 8 say how), with those `show` lists as "Not
    set". Show the basis `detect` gives first. In the fast track, ask none:
    F1 and the defaults answer them.
-6. Write the answers as a draft in `<repository>/.deployed-stack-sbom/` and
+6. Write the answers as a draft in `<repository>/.stack-sbom/` and
    run `node scripts/answers.mjs save <repository> --from <draft>`. Exit 1:
    fix what it lists with the person, and save again. It refuses a new
    deployment target, or a change of units, whose units are not on one
@@ -426,7 +430,7 @@ Use this when the person asks for an SBOM of their deployed stack.
      each image and its base from their registries, with the login this machine already
      holds (for an image in ECR on ECS, a registry token the script gets
      from the AWS CLI for that one read), git reads the repository, and the results
-     are written only in `.deployed-stack-sbom/`. Each AWS profile and
+     are written only in `.stack-sbom/`. Each AWS profile and
      region, with the service, schedule or stack it reads, and the warning of step 8: the skill runs only the listed
      calls, but it cannot narrow what the profile may do. The person runs
      none of it. The approval question offers "Show the full list first":

@@ -1,4 +1,4 @@
-# The repeat for an application unit alone (deployed-stack-sbom skill design
+# The repeat for an application unit alone (stack-sbom skill design
 # §5.13): on a push to the production branch, the application's packages
 # from its lockfile at the pushed commit, uploaded to AppSec Watch.
 #
@@ -8,19 +8,19 @@
 # you can.
 #
 # Set up, once:
-#   1. Copy this file to .github/workflows/deployed-stack-sbom.yml, and the
-#      skill's folder into the repository (here: skills/deployed-stack-sbom).
-#   2. Commit .deployed-stack-sbom/stack.json with a deployment target that is one
+#   1. Copy this file to .github/workflows/stack-sbom.yml, and the
+#      skill's folder into the repository (here: skills/stack-sbom).
+#   2. Commit .stack-sbom/stack.json with a deployment target that is one
 #      application on a platform, and stop_before_upload: false. It names
 #      no host.
 #   3. Run `node scripts/probe.mjs <repository> --target <name> --dry-run`
 #      on your machine, read the command list, and save its hash as the
-#      repository variable DEPLOYED_STACK_SBOM_APPROVED.
+#      repository variable STACK_SBOM_APPROVED.
 #   4. Make an "Upload only" token on the AppSec Watch page, and save it as
 #      the repository secret APPSEC_WATCH_TOKEN.
 #   5. Set TARGET (the deployment target's name) and UNIT below.
 
-name: deployed-stack-sbom
+name: stack-sbom
 
 on:
   push:
@@ -48,9 +48,9 @@ jobs:
       - name: Make and upload the SBOM
         env:
           APPSEC_WATCH_TOKEN: ${{ secrets.APPSEC_WATCH_TOKEN }}
-          APPROVED: ${{ vars.DEPLOYED_STACK_SBOM_APPROVED }}
+          APPROVED: ${{ vars.STACK_SBOM_APPROVED }}
         # A failure warns and does not fail the push's other jobs.
         continue-on-error: true
         run: >
-          node skills/deployed-stack-sbom/scripts/repeat.mjs "$GITHUB_WORKSPACE"
+          node skills/stack-sbom/scripts/repeat.mjs "$GITHUB_WORKSPACE"
           --target "$TARGET" --approved "$APPROVED" --commit "$UNIT=$GITHUB_SHA"

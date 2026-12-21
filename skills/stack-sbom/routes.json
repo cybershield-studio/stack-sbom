@@ -338,7 +338,7 @@
     }
   },
   "syft_download": {
-    "about": "The Syft the skill downloads, with the person's yes, when none is installed at the tested version (scripts/syft.mjs). Written by scripts/deployed-stack-sbom/syft-pins.mjs from the release's checksum file: never edit by hand.",
+    "about": "The Syft the skill downloads, with the person's yes, when none is installed at the tested version (scripts/syft.mjs). Written by scripts/stack-sbom/syft-pins.mjs from the release's checksum file: never edit by hand.",
     "version": "1.55.0",
     "release": "https://github.com/anchore/syft/releases/download/v1.55.0/",
     "files": {

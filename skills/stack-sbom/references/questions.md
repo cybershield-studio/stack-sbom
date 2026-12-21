@@ -222,7 +222,7 @@ node scripts/answers.mjs save <repository> --from <draft.json>
 ```
 
 The draft is `{ "instance": { … } }`, with the fields of the tables above.
-Write it in `<repository>/.deployed-stack-sbom/`. `save` refuses a value that
+Write it in `<repository>/.stack-sbom/`. `save` refuses a value that
 is not in the lists, an address given as an ssh alias, a `ssh_host` with no dot, and any value that
 looks like a secret or a private address. It lists the problems; fix the
 draft and save again. A saved deployment target keeps its `bom-ref` and its
