@@ -145,6 +145,7 @@ function printText(out) {
       if (unit.notCollected) facts.push(`not collected (${unit.notCollected.code})${unit.notCollected.reason ? `: ${unit.notCollected.reason}` : ""}`);
       else if (unit.evidence === "declared" || unit.evidence === "built") facts.push(`read from ${unit.evidence === "declared" ? "the repository" : "the build"}, not from what runs`);
       else if (unit.evidence === "deployed") facts.push("read from what the platform starts next: no task ran it when read");
+      else if (unit.evidence === "release") facts.push("read from a release artifact, not from what runs");
       lines.push(`  - ${plain(unit.name)}: ${facts.map(plain).join(", ")}`);
     }
     lines.push("", "What will be compared:");

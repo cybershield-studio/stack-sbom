@@ -60,7 +60,24 @@ Railway from a Dockerfile, `heroku.yml`), and an image on another cloud
 container service, such as Cloud Run, are found but cannot be collected
 yet. Source you clone on a VM and run there is an application on that host:
 its lockfile is read at the commit checked out there, and the host's own
-packages over ssh. The skill never reads anything of yours outside the
+packages over ssh. The machine the skill runs on gives a unit of its own
+only when you say it is the stack's server; a Mac never does, and its
+containers are still read when Docker answers there. When nothing of the
+stack runs, the skill goes on in one order: a release artifact, then the
+source, read from the lockfiles at the checkout's commit; a file made
+from the source alone says that the program itself is not listed. An image
+built on that machine has no registry digest: with your yes, after its
+size is shown, Docker saves it to a file in the work folder, Syft reads
+the file, and the skill removes it. A program found with no version is
+named, with "version unknown, not compared", and a release artifact is
+offered for it. A
+release artifact is a file a project publishes for a tag. The skill
+offers it only for a clean checkout exactly at that tag. You name the
+file, by its path or by an https address; the skill downloads only after
+your yes for that address, checks the file against the release's checksum
+file, and unpacks it with its own reader, which refuses a path that
+leaves the folder, a link and a device file. Syft then reads it. Nothing
+of a release is ever run. The skill never reads anything of yours outside the
 repository, such as your ssh configuration, and never prints a git remote's
 user, password or query.
 
@@ -165,8 +182,9 @@ facts until you rebuild the image.
 
 ## What does not work yet
 
-Lockfiles other than npm's and pnpm's, and images built on the host with
-no registry digest.
+Lockfiles other than npm's and pnpm's, and images built on a host you
+reach over ssh that have no registry digest. Such an image on this
+machine is read (see above).
 
 ## Repeat after a deploy
 
@@ -280,6 +298,9 @@ Each script takes `--json` for output another script can read.
 | `scripts/host-script.mjs` | The fixed script each host runs, and the approved list's hash |
 | `scripts/capability.mjs` | Decides, from the probe facts and `routes.json`, what can be collected |
 | `scripts/gap-report.mjs` | Writes the gap report |
+| `scripts/steps.mjs` | Says which step of the order of collection comes next: what runs, a release artifact, the source |
+| `scripts/release-artifact.mjs` | Takes a release file you name: the download after your yes, the checksum, the record |
+| `scripts/unpack.mjs` | The safe unpack of a `.zip`, `.tar.gz` or `.tgz` release file |
 | `scripts/syft.mjs` | Which Syft runs: the installed one, or the copy it downloads with your yes, checked by its pinned SHA-256 |
 | `scripts/collect.mjs` | Collects each host's own packages, and the containers: their facts on each host, their images by Syft here |
 | `scripts/host-packages.mjs` | The fixed script that lists a host's packages, and their package URLs |

@@ -8,6 +8,7 @@
  */
 
 import { AWS_ECS_KEYS, ECS_NAME, awsEcsProblems } from "./aws-ecs.mjs";
+import { isHostFolder } from "./host-script.mjs";
 import { privateKinds } from "./private-values.mjs";
 import { VALUES } from "./questions.mjs";
 
@@ -78,11 +79,11 @@ const COMPOSE_SERVICE = /^[A-Za-z0-9][\w.-]{0,62}$/;
  */
 export const KEYS = {
   draft: ["instance"],
-  instance: ["name", "bom_ref", "address", "environment", "environment_asked", "data_kinds", "data_kinds_asked", "data_kinds_in_file", "asset", "stop_before_upload", "standard_export", "units"],
+  instance: ["name", "bom_ref", "address", "environment", "environment_asked", "application_label", "data_kinds", "data_kinds_asked", "data_kinds_in_file", "asset", "stop_before_upload", "standard_export", "units"],
   data_kind: ["kind", "where"],
-  unit: ["name", "kind", "bom_ref", "where", "exposure", "image_source", "approved_commands", "compose_project", "compose_service", "folder", "dockerfile", "commit", "lockfile", "dev_shipped", "detected", "not_covered"],
+  unit: ["name", "kind", "bom_ref", "where", "exposure", "image_source", "approved_commands", "compose_project", "compose_service", "folder", "host_folder", "dockerfile", "commit", "lockfile", "dev_shipped", "detected", "not_covered", "server"],
 };
-const ALL_KEYS = new Set([...Object.values(KEYS).flat(), "new", "label", "id", "watch_url", "here", "ssh_alias", "ssh_host", "host", "platform", "aws_ecs", ...AWS_ECS_KEYS]);
+const ALL_KEYS = new Set([...Object.values(KEYS).flat(), "new", "label", "id", "watch_url", "here", "ssh_alias", "ssh_host", "host", "platform", "aws_ecs", "source", "release", "tag", "file", ...AWS_ECS_KEYS]);
 
 /**
  * A detected unit's key, as detect.mjs gives it (amendment 2026-12-04,
@@ -172,6 +173,8 @@ export function validate(draft) {
   need(instance.bom_ref === undefined, "instance.bom_ref: leave it out; the script gives it and keeps it");
   if (instance.address !== undefined && instance.address !== null) text(instance.address, "instance.address", 300);
   oneOf(instance.environment, VALUES.environment, "instance.environment");
+  // The application several assets share (target-as-asset design §5.1): the person's words, when they offer them.
+  if (instance.application_label !== undefined && instance.application_label !== null) need(labelProblem(instance.application_label) === null, "instance.application_label must be one line of 1 to 60 characters, or null");
   if (instance.data_kinds !== undefined && instance.data_kinds !== null) {
     if (need(Array.isArray(instance.data_kinds), "instance.data_kinds must be a list, or null when refused")) {
       instance.data_kinds.forEach((entry, index) => {
@@ -219,6 +222,11 @@ export function validate(draft) {
       // A container's `folder`: the app it bundles, in a workspace whose lockfile is at the root (Codex, K6 round 1).
       need((unit.kind === "application" || unit.kind === "container") && typeof unit.folder === "string" && (unit.folder === "." || /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w.@+-]+(?:\/[\w.@+-]+)*$/.test(unit.folder)), `${where}.folder is an application's folder inside the repository, as detect prints it`);
     }
+    // The folder an application runs from on its host (target-as-asset design §3.7, TA3): its lockfile is read there.
+    if (unit.host_folder !== undefined && unit.host_folder !== null) {
+      need(unit.kind === "application" && isObject(unit.where) && typeof unit.where.host === "string" && isHostFolder(unit.host_folder),
+        `${where}.host_folder is the folder an application on a host runs from: an absolute path of letters, digits, ".", "_", "@", "+", "-" and "/", no "." or ".." part, no "/" at its end, at most 300 characters`);
+    }
     // The commit an application on a platform serves now, or the one checked out on its host (design §5.4, question 6; amendment §11.4): its lockfile is read at that commit.
     if (unit.commit !== undefined && unit.commit !== null) {
       need(unit.kind === "application" && typeof unit.commit === "string" && /^[0-9a-f]{7,40}$/.test(unit.commit), `${where}.commit is the live commit of an application, 7 to 40 lower-case hex digits`);
@@ -256,6 +264,10 @@ export function validate(draft) {
     }
     // The person's saved decline (TA1 rule 7; owner, 2026-12-12): the names `collect.mjs --not-covered` takes, on the unit they belong to.
     if (unit.not_covered !== undefined && unit.not_covered !== null) need(notCoveredOk(unit), `${where}.not_covered ${NOT_COVERED_WORDS}`);
+    // Whether a host that is this machine is the server the stack runs on (decision 35): its own packages are collected only on a yes.
+    if (unit.server !== undefined && unit.server !== null) {
+      need(unit.kind === "host" && isObject(unit.where) && unit.where.here === true && typeof unit.server === "boolean", `${where}.server is true or false, for a host that is this machine: whether this machine is the server the stack runs on`);
+    }
     if (unit.kind === "container") oneOf(unit.image_source, VALUES.image_source, `${where}.image_source`);
     else need(unit.image_source === undefined || unit.image_source === null, `${where}.image_source is asked of a container only`);
     if (unit.where !== undefined && unit.where !== null) {
@@ -273,8 +285,14 @@ export function validate(draft) {
         need(oneShape(place, [["host"]]) && typeof place.host === "string", `${where}.where must be { "host": <the name of a host unit> } or { "aws_ecs": { "profile", "region", and a stack, a cluster with its service, or a schedule } }`);
       } else if (unit.kind === "application") {
         // On a host: source cloned on a VM and run there (amendment 2026-12-04 §11.4, slice K17).
-        need((oneShape(place, [["platform"]]) && typeof place.platform === "string" && place.platform.trim() !== "") || (oneShape(place, [["host"]]) && typeof place.host === "string"),
-          `${where}.where must be { "platform": … }, or { "host": <the name of a host unit> } for source run on a host`);
+        // The source (decision 32, step 3): read from this checkout at a commit, when nothing of it runs and no release gives it.
+        need((oneShape(place, [["platform"]]) && typeof place.platform === "string" && place.platform.trim() !== "") || (oneShape(place, [["host"]]) && typeof place.host === "string")
+          || (oneShape(place, [["source"]]) && place.source === true)
+          // Route K (decision 31): a release file of a tag, by the name the release gives it; no file when the person gave none.
+          || (oneShape(place, [["release"]]) && (oneShape(place.release, [["tag", "file"]]) || oneShape(place.release, [["tag"]])) && typeof place.release.tag === "string" && RELEASE_TAG.test(place.release.tag)
+            && (place.release.file === undefined || (typeof place.release.file === "string" && RELEASE_FILE.test(place.release.file)))),
+          `${where}.where must be { "platform": … }, { "host": <the name of a host unit> } for source run on a host, { "source": true } for the source of this checkout, which nothing runs, or { "release": { "tag", "file" } } for a release file, as scripts/release-artifact.mjs prints it`);
+        for (const field of ["folder", "lockfile", "dev_shipped", "host_folder"]) if (isObject(place) && place.release !== undefined) need(unit[field] === undefined || unit[field] === null, `${where}.${field} is not asked of a release file`);
       }
     }
   });
@@ -359,8 +377,62 @@ export function savedProblems(instances, index) {
   return [...validate({ instance: stripRefs(instances[index]) }).problems, ...refProblems(instances)[index]];
 }
 
+/** A release's tag and its file's name, as the saved answers take them (route K): plain characters, no folder. */
+export const RELEASE_TAG = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
+export const RELEASE_FILE = /^[A-Za-z0-9][A-Za-z0-9._+@-]{0,149}$/;
+
 /** The words a person reads for each target type (target design §2). */
-export const TARGET_TYPES = { host: "Host", platform_application: "Platform application", managed_container: "Managed container" };
+export const TARGET_TYPES = { host: "Host", platform_application: "Platform application", managed_container: "Managed container", source: "Source, not deployed", release: "Release, not deployed" };
+
+/**
+ * The steps of the order of collection (decision 32, amendment 2026-12-20 §2),
+ * and the one a unit comes from, by its place: 1 what runs (a host, its
+ * containers, a platform's live commit, an ECS task), 2 a release file
+ * (route K), 3 the source of this checkout. The plan and the build's summary
+ * say it for each unit.
+ */
+export const STEP_WORDS = { 1: "what runs", 2: "a release artifact", 3: "the source" };
+export const stepOf = (unit) => (!isObject(unit?.where) ? 1 : unit.where.source === true ? 3 : isObject(unit.where.release) ? 2 : 1);
+
+/**
+ * The order of collection for one deployment target (decision 32, amendment
+ * 2026-12-20 §2): which step comes next, and why. Step 2, a release
+ * artifact, is wanted when nothing of the stack runs, or when the stack's
+ * own program was collected with no version; it is offered only when the
+ * checkout is clean and exactly at a tag. Step 3, the source, is for when
+ * neither of the first two gives the program. Pure.
+ *
+ * @param {object} state
+ * @param {boolean | null} state.runs whether anything of the stack runs: the probe's answer, or the person's word; null when not known yet
+ * @param {string[]} [state.versionless] the programs a running unit holds with no version
+ * @param {{ git?: boolean, clean?: boolean | null, tag?: string | null }} [state.checkout] `session.mjs` `checkoutState`
+ * @param {number[]} [state.has] the steps the target's saved units already come from; step 2 only with a release file that was read
+ * @param {boolean} [state.noFile] a release unit is saved with no file that can be read: step 2 was tried
+ * @returns {{ next: 1 | 2 | 3 | null, wanted: string | null, offered: boolean, why_not: string | null }} `next` null: nothing more to collect,
+ *   or, with `wanted` set and no checkout with a commit, nothing this folder can give (the source is read at a commit)
+ */
+export function collectionOrder({ runs, versionless = [], checkout = {}, has = [], noFile = false }) {
+  const wanted = runs === false ? "nothing of the stack runs" : versionless.length > 0 ? "the stack's own program was collected with no version" : null;
+  const whyNot = checkout.git !== true ? "this folder is not a git checkout with a commit" : checkout.clean === false ? "the working tree has changes that are not committed, so it is not what a release was built from"
+    : checkout.clean !== true ? "whether the working tree is clean could not be read: git status failed, or the repository's own git configuration names a filter program, which the skill does not run"
+    : !checkout.tag ? "the checkout is not exactly at a tag, so no release is known to be built from it" : null;
+  const offered = whyNot === null;
+  let next;
+  // Step 1 first: what runs is not known until the probe, or the person, says.
+  if (runs === null && versionless.length === 0) next = 1;
+  else if (wanted === null || has.includes(2)) next = null;
+  // `noFile`: a release unit is saved with no file that can be read (the person has none, or it failed its check). Step 2 was
+  // tried and gave nothing, so it is not offered again, and the source is next (Codex, RK2 round 6).
+  else if (offered && !noFile) next = 2;
+  // What runs gave the program, with no version: the source would not give one either (step 3 is for a program no step gave).
+  else if (runs !== false) next = null;
+  // The source is read at a commit: a folder with none has no step 3 (Codex, RK2 round 1).
+  else next = has.includes(3) || checkout.git !== true ? null : 3;
+  return { next, wanted, offered, why_not: whyNot };
+}
+
+/** A unit read from this checkout, not from a place it runs on: it goes with its deployment target's other units, or is a target by itself. */
+const fromCheckout = (unit) => unit.kind === "application" && isObject(unit.where) && (unit.where.source === true || isObject(unit.where.release));
 
 /** A host unit's place, as one key: two spellings of `user@host` with another user are one machine. */
 function hostKey(host) {
@@ -384,7 +456,11 @@ function ecsKey(ecs) {
  * A unit belongs to the target it runs on: a host and what runs on it; one
  * application on a platform, by its folder; the containers of one ECS
  * service, schedule or stack. A unit whose place is not answered yet is
- * `unplaced`, on no target.
+ * `unplaced`, on no target. A unit read from this checkout (the source,
+ * decision 32) or from a release file (decision 31) runs nowhere: it goes
+ * with the one target the other units are on, and with none it is the
+ * target: of type `release`, by its tag, when a release file is among them
+ * (a later release is a new target), else of type `source`.
  *
  * @returns `{ type, key, known, label, units, unplaced, spans }`: `type`
  *   null when the units are on no target or on several; `spans` lists each
@@ -396,7 +472,9 @@ export function targetOf(instance) {
   const hosts = new Map(units.filter((unit) => unit.kind === "host").map((unit) => [unit.name, unit]));
   const targets = new Map();
   const unplaced = [];
+  const checkout = units.filter(fromCheckout);
   for (const unit of units) {
+    if (fromCheckout(unit)) continue;
     const where = isObject(unit.where) ? unit.where : null;
     let target = null;
     if (unit.kind === "host") target = { type: "host", ...hostKey(unit), label: `the host ${unit.name}` };
@@ -417,6 +495,13 @@ export function targetOf(instance) {
     targets.set(target.key, entry);
   }
   const all = [...targets.values()];
+  // With no place of their own, the checkout's units are the target: one for a repository, so a second one is refused.
+  if (all.length === 0 && checkout.length > 0) {
+    const tags = [...new Set(checkout.filter((unit) => isObject(unit.where.release)).map((unit) => String(unit.where.release.tag)))].sort();
+    const own = tags.length > 0 ? { type: "release", key: `release:${tags.join(",")}`, label: `the release ${tags.join(", ")}` } : { type: "source", key: "checkout:source", label: "the source of this checkout" };
+    return { ...own, known: true, units: checkout.map((unit) => unit.name), unplaced, spans: [] };
+  }
+  if (all.length > 0) all[0].units.push(...checkout.map((unit) => unit.name));
   if (all.length === 1) return { ...all[0], unplaced, spans: [] };
   return { type: null, key: null, known: false, label: null, units: [], unplaced, spans: all.length > 1 ? all : [] };
 }
@@ -428,6 +513,9 @@ export function targetOf(instance) {
  */
 export function targetProblems(instance) {
   const target = targetOf(instance);
+  // A later release is a new deployment target (amendment 2026-12-20 §3): two releases in one are not a diff of one (Codex, RK3 round 4).
+  const tags = [...new Set((isObject(instance) && Array.isArray(instance.units) ? instance.units : []).filter((unit) => isObject(unit) && isObject(unit.where?.release)).map((unit) => String(unit.where.release.tag)))].sort();
+  if (tags.length > 1) return [`its units are release files of ${tags.length} tags (${tags.join(", ")}). A later release is a deployment target of its own: save each tag's release in its own draft, under its own name`];
   if (target.spans.length > 1) {
     const byTarget = target.spans.map((each) => `${each.label}: ${each.units.join(", ")}`).join("; ");
     return [`its units are on ${target.spans.length} deployment targets (${byTarget}). A deployment target is one place you deploy to: save each of those deployment targets in its own draft, under its own name`];

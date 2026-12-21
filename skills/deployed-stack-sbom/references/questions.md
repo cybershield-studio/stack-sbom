@@ -19,7 +19,7 @@ each default with its basis when the person asks.
 
 | # | Ask | Saves |
 |---|---|---|
-| F1 | The one thing the deployment target `detect` picks ("Fast path") needs, filled in from its clues. A Host: which host, by its ssh alias, `user@host`, or this machine. A Platform application: the commit it serves now, and its folder when `detect` does not know it. A Managed container on ECS: the AWS CLI profile, the region, and the service, schedule or stack. When `detect` picks none, also which deployment target first | the units, `where`, `commit`, `folder`; the `name`, `environment` and `asset` from `detect`'s proposal |
+| F1 | The one thing the deployment target `detect` picks ("Fast path") needs, filled in from its clues. A Host: which host, by its ssh alias, `user@host`, this machine, or nowhere yet. For this machine on Linux, also question 6a; on a Mac, save `server: false` without asking. A Platform application: the commit it serves now, and its folder when `detect` does not know it. A Managed container on ECS: the AWS CLI profile, the region, and the service, schedule or stack. When `detect` picks none, also which deployment target first | the units, `where`, `commit`, `folder`; the `name`, `environment` and `asset` from `detect`'s proposal |
 | F3 | Question 11, after the build | `standard_export` |
 
 On a repository with one Compose file, F1 is one question: which host. The
@@ -36,13 +36,23 @@ questions about its parts.
 
 | # | Ask | Values | In the draft |
 |---|---|---|---|
-| 1 | Is this production, staging, or something else? **The person may skip it.** | `production`, `staging`, `development`, `other` | `instance.environment`; skipped: `null`, with `instance.environment_asked: true` |
+| 1 | Is this production, staging, or something else? **The person may skip it.** `mixed` is one host that serves staging and production. | `production`, `staging`, `development`, `mixed`, `other` | `instance.environment`; skipped: `null`, with `instance.environment_asked: true` |
 | 2 | Which kinds of data does it hold or handle, and where: here, or in a managed service? **The person may skip it.** | kind: `card_payments`, `personal_data`, `credentials`, `none`; where (for every kind but `none`): `here`, `managed_service` | `instance.data_kinds`, a list of `{ "kind", "where" }`; skipped: `null`, with `instance.data_kinds_asked: true` |
 | 3 | If they named any data: may the file say so, or only the saved answers? A file that says "holds personal data" also tells its reader where the value is. | yes or no | `instance.data_kinds_in_file` |
 | 4 | Its name. Propose `<repository>-<environment>-<what>`, lower case: `<environment>` left out when it is unset or `other`; `<what>` the host unit's name (never a private address), the platform, or the ECS service or schedule; at most 60 characters; unique in `stack.json` (`detect` prints the proposal). Two deployments of one repository are two deployment targets. | text | `instance.name`, and `instance.address` when they give one |
 
 A skipped question is not asked again on a later run unless the person asks.
 A skip changes nothing else in the run.
+
+**The application, never asked.** Several deployment targets can serve one
+application, such as a backend on a host and a frontend on a platform.
+When the person names that application ("this is the backend of our shop
+website"), offer to save it as `instance.application_label`: one line, at
+most 60 characters, the same text on each deployment target of that
+application. AppSec Watch shows the assets that share it together. Save it
+only on the person's yes. The file carries it as
+`cybershield:application_label`, and AppSec Watch takes it only while the
+asset has none: a value set on the page stays.
 
 ## About each part
 
@@ -54,7 +64,8 @@ packages were read.) Then ask:
 | # | Ask | Values | In the draft |
 |---|---|---|---|
 | 5 | Is this right: these parts, each of this kind? Remove what does not run; add what is missing. | `host`, `container`, `application` | `instance.units`, each with a `name` and a `kind` |
-| 6 | Where does the stack run? Ask once: "these all run on one host: which?" A host: this machine, or which ssh alias or `user@host`? Ask a part alone only when it runs elsewhere: a container on Amazon ECS, or an application on a platform, or on a host where its source is cloned and run. | host: `{ "here": true }`, `{ "ssh_alias": "<alias>" }` or `{ "ssh_host": "<user@host>" }`; container: `{ "host": "<host unit name>" }`, or on ECS `{ "aws_ecs": { "profile", "region", and the ECS service, schedule or stack } }`; application: `{ "platform": "<name>" }`, or `{ "host": "<host unit name>" }` | `where` of each unit |
+| 6 | Where does the stack run? Ask once: "these all run on one host: which?" A host: this machine, or which ssh alias or `user@host`? Ask a part alone only when it runs elsewhere: a container on Amazon ECS, or an application on a platform, or on a host where its source is cloned and run. | host: `{ "here": true }`, `{ "ssh_alias": "<alias>" }` or `{ "ssh_host": "<user@host>" }`; container: `{ "host": "<host unit name>" }`, or on ECS `{ "aws_ecs": { "profile", "region", and the ECS service, schedule or stack } }`; application: `{ "platform": "<name>" }`, `{ "host": "<host unit name>" }`, `{ "source": true }` for the source of this checkout when nothing of the stack runs (`scripts/steps.mjs` says when), or `{ "release": { "tag", "file" } }` for a release file, as `scripts/release-artifact.mjs` prints it (SKILL.md, "A release artifact": which file, and whether the release publishes checksums) | `where` of each unit |
+| 6a | Only for a host that is this machine, on Linux, before it is saved: "Is this machine the server this stack runs on?" Its own packages are collected only on a yes. On a Mac, do not ask: the answer is no. Not asked of a host reached over ssh: the person named it in answer to "which host runs it", and that is their word that it is the server. | `true`, `false` | `server` of the host unit |
 | 7 | Which of these can a person on the internet send requests to? Ask once for the stack, with `detect`'s ports as evidence. The parts named are `internet`; the others stay unset unless the person says `host` or `internal`. Not asked of a host: its file says `host` (guide §6.4). Not asked in the fast track. | `internet`, `host` (the host itself), `internal` (only other parts reach it) | `exposure` of each unit |
 | 8 | Do you build any of these images? Ask once, listing only the images the defaults leave unset: `own` when a Compose file or a deploy script builds it and `published` for an official Docker Hub image (no namespace) are saved without asking. | `own`, `published` | `image_source` of each container |
 
@@ -74,13 +85,20 @@ For an application, also ask which commit the platform serves now (design
 deployment. Save it as `commit` (7 to 40 hex digits). The lockfile is read
 at that commit, not at the top of a branch (guide §6.1).
 
-For source cloned on a host and run there (amendment 2026-12-04 §11.4), the
-application is a unit on that host: `{ "host": "<host unit name>" }`, beside
-the host unit, which gives the operating system packages. Ask which commit
-is checked out there; the person can read it with `git rev-parse HEAD` in
-the folder on the host. The skill does not run that command. Tell the
-person what the lockfile cannot show: packages installed without it, and a
-runtime installed outside the package manager, such as Node.js from nvm.
+For source run on a host (amendment 2026-12-04 §11.4), the application is a
+unit on that host: `{ "host": "<host unit name>" }`, beside the host unit,
+which gives the operating system packages. Ask for the folder it runs from
+on the host, as an absolute path such as `/srv/shop`, and save it as
+`host_folder`. The lockfile is read there, from that folder up: it is the one that is deployed, and the folder does not need
+to be a git checkout. When this repository is the application's, also save
+its `folder` here and the commit the host runs as `commit`, if the person
+knows it (`git rev-parse HEAD` in the folder on the host; the skill does not
+run that command): the build then says whether the two lockfiles have the
+same packages. A `host_folder` takes letters, digits, `.`, `_`, `@`, `+`,
+`-` and `/` only; for a folder with any other character, such as a space,
+ask for a path to it without one. Tell the person what the lockfile cannot
+show: packages installed without it, and a runtime installed outside the
+package manager, such as Node.js from nvm.
 
 For a container that runs a JavaScript app the person builds, ask whether the
 build compiles the npm packages into the app's own files (Next.js

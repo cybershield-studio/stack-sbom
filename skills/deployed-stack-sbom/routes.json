@@ -104,13 +104,44 @@
       "where": "host",
       "route": "A",
       "evidence": "declared",
-      "collects": "the production packages of the application's lockfile, in its folder or above, at the commit checked out on the host (amendment 2026-12-04 §11.4); the host's own packages are its host unit's",
-      "needs": "the application's lockfile, and the commit checked out on the host",
+      "collects": "the production packages of the application's lockfile, read on the host from the folder it runs from, or above; saved before that, at the commit checked out on the host, from the repository (amendment 2026-12-04 §11.4); the host's own packages are its host unit's",
+      "needs": "the folder the application runs from on the host, readable by the ssh user; or the commit checked out there",
       "probes": [
         "lockfile_exact"
       ],
       "at_collection": [
         "lockfile_read"
+      ]
+    },
+    {
+      "id": "application-from-source",
+      "kind": "application",
+      "where": "source",
+      "route": "A",
+      "evidence": "declared",
+      "collects": "the production packages of the application's lockfile, in its folder or above, at a commit of this checkout: the source, read when nothing of the stack runs and no release artifact gives it (amendment 2026-12-20 §2, step 3)",
+      "needs": "the application's lockfile, at the commit this checkout is at",
+      "probes": [
+        "lockfile_exact"
+      ],
+      "at_collection": [
+        "lockfile_read"
+      ]
+    },
+    {
+      "id": "release-artifact",
+      "kind": "application",
+      "where": "release",
+      "route": "K",
+      "evidence": "release",
+      "collects": "a release file the person named (a program, or a .zip, .tar.gz or .tgz of one), taken into the work folder, checked against the release's checksum file, unpacked by the skill's own reader, and read by Syft on this machine; never run (amendment 2026-12-20 §3)",
+      "needs": "the release file, by its path or by an https address and your yes to download it; a clean checkout exactly at the release's tag; and Syft on this machine: installed, or downloaded by the skill with your yes",
+      "probes": [
+        "release_file_given",
+        "syft_here"
+      ],
+      "at_collection": [
+        "release_read"
       ]
     }
   ],
@@ -198,7 +229,16 @@
         "result": "supported in part",
         "code": "no_route",
         "reason": "the image was built on the host and has no registry digest: it can only be read by streaming it over ssh (route E), after its own question"
-      }
+      },
+      "no_when": [
+        {
+          "fact": "here",
+          "result": "supported in part",
+          "code": "no_access",
+          "reason": "the image was built on this machine and has no registry digest: Docker saves it to a file in the work folder (docker image save), Syft reads the file, and the skill removes it, after its own question",
+          "fix": "collect once to see the image's size; on the person's yes, collect again with --save-image and the id it shows"
+        }
+      ]
     },
     "aws_cli_here": {
       "question": "Is the AWS CLI on this machine?",
@@ -247,17 +287,55 @@
       "newer": "Syft is newer than the tested version: the run goes on, and the summary says so"
     },
     "lockfile_exact": {
-      "question": "Is the application's lockfile there at its saved live commit?",
+      "question": "Is the application's lockfile there: in its folder on the host, or at its saved live commit?",
       "no": {
         "result": "not supported",
         "code": "no_route",
-        "reason": "no pnpm-lock.yaml or package-lock.json at the saved commit, in the application's folder or above"
+        "reason": "no pnpm-lock.yaml or package-lock.json in the application's folder or above: on its host, or at the saved commit"
+      }
+    },
+    "release_file_given": {
+      "question": "Is the release file in the work folder, taken and checked?",
+      "detailed": true,
+      "no": {
+        "result": "not supported",
+        "code": "no_access",
+        "reason": "no release file was given",
+        "fix": "give the release file's path or its https address (node scripts/release-artifact.mjs)"
       }
     }
   },
   "checks_at_collection": {
     "registry_read": "whether this machine can read each running image from its registry, by its digest, with the login it holds: checked when collecting, because it needs the image names, which the probes do not bring back",
-    "lockfile_read": "whether the lockfile reads, with an exact version for each package: the probe finds it by its name only; it is read when collecting"
+    "lockfile_read": "whether the lockfile reads, with an exact version for each package: the probe finds it by its name only; it is read when collecting",
+    "release_read": "whether the release file is still the one that was checked, by its SHA-256, and whether Syft reads it: both are done when collecting"
+  },
+  "release_artifact": {
+    "about": "Route K's limits (scripts/release-artifact.mjs, scripts/unpack.mjs). A redirect of a download is followed only to the same host, or to a download host listed here for the forge the address is on. A forge's page is where a tag's release is shown; the skill gives the address and calls no API.",
+    "max_download_bytes": 536870912,
+    "max_checksum_file_bytes": 1048576,
+    "max_entries": 10000,
+    "max_unpacked_bytes": 2147483648,
+    "forges": {
+      "github.com": {
+        "page": "https://github.com/{path}/releases/tag/{tag}",
+        "groups": false,
+        "download_hosts": [
+          "objects.githubusercontent.com",
+          "release-assets.githubusercontent.com"
+        ]
+      },
+      "gitlab.com": {
+        "page": "https://gitlab.com/{path}/-/releases/{tag}",
+        "groups": true,
+        "download_hosts": []
+      },
+      "codeberg.org": {
+        "page": "https://codeberg.org/{path}/releases/tag/{tag}",
+        "groups": false,
+        "download_hosts": []
+      }
+    }
   },
   "syft_download": {
     "about": "The Syft the skill downloads, with the person's yes, when none is installed at the tested version (scripts/syft.mjs). Written by scripts/deployed-stack-sbom/syft-pins.mjs from the release's checksum file: never edit by hand.",

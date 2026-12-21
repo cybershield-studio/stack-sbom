@@ -21,8 +21,9 @@
  * - a part not collected: a unit with no packages and
  *   `cybershield:not_collected` of `<code> <reason>` (guide §4.4).
  *
- * The root carries `environment`, when the person gave one, and `data_kinds`
- * only when the person said the file may name them.
+ * The root carries `environment`, when the person gave one,
+ * `application_label`, when they offered one, and `data_kinds` only when the
+ * person said the file may name them.
  *
  * Writes `<repository>/.deployed-stack-sbom/out/<instance>.cdx.json`. Then run
  * `check.mjs` and `privacy.mjs` on it, as for any file.
@@ -40,6 +41,7 @@ import { answersKey, declinesKey, partsKey, writeInside } from "./files.mjs";
 import { privateKinds } from "./private-values.mjs";
 import { npmPurl, pairOf } from "./lockfile.mjs";
 import { checkable, toolOf } from "./reader.mjs";
+import { STEP_WORDS, stepOf } from "./stack.mjs";
 import { baseAtRevision, fail, loadInstance, onlyArgument, plain, recordName, redacted, run } from "./session.mjs";
 import { counted, targetArgs } from "./cli.mjs";
 
@@ -56,6 +58,25 @@ const DEV_NOTE = "development dependencies are left out: name any the build comp
 const PLATFORM_NOTE = "the platform's OS and CPU are not known, so packages the lockfile has for every platform are kept (guide §6.5 step 3)";
 /** Source run on a host (amendment 2026-12-04 §11.4): what the lockfile cannot say. The lockfile is not read for the host's OS and CPU either (Codex, K17 round 3). */
 const HOST_PLATFORM_NOTE = "the host's OS and CPU are not used to choose the lockfile's packages, so packages it has for every platform are kept (guide §6.5 step 3)";
+/** Read from the application's folder on its host (target-as-asset design §3.7, TA3): what that lockfile cannot say either. */
+const HOST_FOLDER_NOTE = "read from the lockfile in the application's folder on the host: packages installed there without it (an unpinned requirements file, an npm install with no lockfile) are not seen";
+
+/** What the comparison with the repository's lockfile found (decision 5), in one line. */
+function comparedNote(compared) {
+  if (!compared) return "not compared with the repository: save the commit the host runs and the app's folder in the repository to compare";
+  const commit = String(compared.commit).slice(0, 7);
+  if (compared.error) return `not compared with the repository at ${commit}: ${compared.error}`;
+  if (compared.only_host === 0 && compared.only_repository === 0) return `the same packages as the repository's lockfile at ${commit}`;
+  return `differs from the repository's lockfile at ${commit}: ${counted(compared.only_host, "package")} only on the host, ${counted(compared.only_repository, "package")} only in the repository; the host's is used`;
+}
+
+/** The source of this checkout (decision 32, step 3): what a lockfile at a commit cannot say. */
+const SOURCE_NOTE = "read from the lockfile at a commit of this checkout: nothing ran it, so this is what the source declares, not what a server holds";
+/** A source unit whose checkout is at another commit now: the file is of the saved one. */
+const MOVED_NOTE = "the checkout is at another commit now: this is the source at the saved commit. To read it as it is now, run scripts/steps.mjs again and save the unit's new commit";
+/** The one line of a file made from the source alone (amendment 2026-12-20 §2, step 3). */
+const PROGRAM_NOT_LISTED = "The program itself is not listed: of the stack, this file holds only what its source declares (its lockfiles). Nothing of the stack ran, and no release artifact was read.";
+
 const HOST_APP_NOTES = [
   "read from the lockfile at the commit you gave: packages installed on the host without it (an unpinned requirements file, an npm install with no lockfile) are not seen",
   "a language runtime installed outside the host's package manager (Node.js from nvm, Python from pyenv) is in no unit: name it to us if it matters",
@@ -231,13 +252,17 @@ function containerUnit(root, unit, collected, folder, remote) {
   } else if (components.some((component) => /^pkg:(?:npm\/|generic\/node@)/.test(component.purl ?? ""))) {
     notes.push("if this image bundles a JavaScript app, most of its npm packages are not in the scan: save the app's lockfile for this part (references/questions.md) and collect again (guide §6.7)");
   }
-  const digest = String(collected.digest ?? "").split("@").pop();
-  return { unit: { "bom-ref": unit.bom_ref, type: "container", name: unit.name, ...(digest ? { version: digest } : {}), properties, components }, edges, notes };
+  // An image built here is named by its own id. No version is taken from the checkout's tag (decision 34).
+  if (collected.image_id) notes.push("read from the image Docker holds on this machine: it was built here and has no registry digest, so its id names it");
+  const digest = collected.image_id ?? String(collected.digest ?? "").split("@").pop();
+  // From Syft's own components: the file keeps few of their properties.
+  return { unit: { "bom-ref": unit.bom_ref, type: "container", name: unit.name, ...(digest ? { version: digest } : {}), properties, components }, edges, notes, programs: programsNoVersion(document.components) };
 }
 
 /**
  * A lockfile's packages as components, with `cybershield:source` of
- * `lockfile@<commit>` (guide §4.1), and their edges; a pair already in
+ * `lockfile@<commit>` (guide §4.1), or `lockfile` for one read on a host that
+ * is not the repository's at a commit (TA3), and their edges; a pair already in
  * `present` (the image scan has the app's copy) is not added again, and its
  * edges point at that component (guide §6.7 step 3).
  */
@@ -249,7 +274,7 @@ function lockComponents(prefix, lock, present = new Map()) {
     const [name, version] = pairOf(pair);
     const ref = `${prefix}:lock:${pair}`;
     refs.set(pair, ref);
-    components.push({ "bom-ref": ref, type: "library", name, version, purl: npmPurl(pair), properties: [prop("source", `lockfile@${lock.commit}`)] });
+    components.push({ "bom-ref": ref, type: "library", name, version, purl: npmPurl(pair), properties: [prop("source", lock.commit ? `lockfile@${lock.commit}` : "lockfile")] });
   }
   const edges = [];
   for (const [pair, children] of Object.entries(lock.edges)) {
@@ -264,6 +289,71 @@ function appCopy(component) {
   if (!String(component.purl ?? "").startsWith("pkg:npm/")) return false;
   const paths = (component.properties ?? []).filter((entry) => LOCATION_PATH.test(entry.name) && typeof entry.value === "string").map((entry) => entry.value);
   return paths.some((location) => location.includes("/node_modules/") && toolOf(location) === null);
+}
+
+/** A release file (decision 31): what its unit is, and is not. */
+const RELEASE_NOTE = "read from a release file you named, not from anything that runs: its matches say what deploying this release would bring";
+const UNVERIFIED_NOTE = "NOT VERIFIED: no checksum file of the release was given, so the file may not be the one the project published";
+
+/**
+ * A collected release file as a unit (route K): Syft's components,
+ * prefixed, with evidence `release` and the tag as its version. A release
+ * unit and a running unit of the same program stay two units (decision 34).
+ */
+function releaseUnit(unit, collected, folder) {
+  const document = JSON.parse(readFileSync(path.join(folder, collected.file), "utf8"));
+  const prefix = unit.bom_ref.replace(/^unit:/, "");
+  const refs = new Map();
+  const scanned = document.metadata?.component?.["bom-ref"];
+  if (typeof scanned === "string") refs.set(scanned, unit.bom_ref);
+  const components = [];
+  for (const component of Array.isArray(document.components) ? document.components : []) {
+    if (!component || typeof component !== "object" || component.type === "file") continue;
+    const kept = { "bom-ref": `${prefix}:${component["bom-ref"] ?? components.length}` };
+    if (typeof component["bom-ref"] === "string") refs.set(component["bom-ref"], kept["bom-ref"]);
+    for (const field of KEPT_FIELDS) if (component[field] !== undefined) kept[field] = component[field];
+    const properties = (Array.isArray(component.properties) ? component.properties : []).filter((entry) => entry && typeof entry.name === "string" && (KEPT_SYFT.has(entry.name) || LOCATION_PATH.test(entry.name)));
+    if (properties.length > 0) kept.properties = properties;
+    components.push(kept);
+  }
+  const edges = [];
+  for (const entry of Array.isArray(document.dependencies) ? document.dependencies : []) {
+    const from = refs.get(entry?.ref);
+    const to = (Array.isArray(entry?.dependsOn) ? entry.dependsOn : []).map((ref) => refs.get(ref)).filter(Boolean);
+    if (from && to.length > 0) edges.push({ ref: from, dependsOn: to });
+  }
+  const properties = [];
+  if (unit.exposure) properties.push(prop("exposure", unit.exposure));
+  properties.push(prop("evidence", "release"));
+  const release = collected.release ?? {};
+  const notes = [RELEASE_NOTE, ...(release.verified === true ? [`the file's SHA-256 is the one the release's checksum file gives (${String(release.sha256).slice(0, 12)}…)`] : [UNVERIFIED_NOTE])];
+  return { unit: { "bom-ref": unit.bom_ref, type: "application", name: unit.name, version: unit.where.release.tag, properties, components }, edges, notes, programs: programsNoVersion(document.components) };
+}
+
+/**
+ * The programs of a unit that Syft found in a file and that say no version
+ * of their own (decision 33): a Go program built with no tag, as an image
+ * built from a checkout is. By name, each once. The reader counts them as
+ * "version unknown, not compared"; the summary names them, and offers a
+ * release artifact, which gives the version.
+ */
+function programsNoVersion(components) {
+  const names = new Set();
+  for (const component of Array.isArray(components) ? components : []) {
+    if (!component || typeof component !== "object") continue;
+    const property = (name) => (component.properties ?? []).find((entry) => entry.name === name)?.value ?? "";
+    const by = property("syft:package:foundBy");
+    if (!/binary/.test(by) || typeof component.name !== "string") continue;
+    // In a Go program, only its own module: Syft marks each entry with the program's main module, and a dependency
+    // with no version is not the stack's program (Codex, RK4 round 3).
+    if (/^go-module-binary/.test(by) && property("syft:metadata:mainModule") !== component.name) continue;
+    const purl = String(component.purl ?? "");
+    const versioned = purl.slice(purl.indexOf("/")).split(/[?#]/)[0].includes("@");
+    // Syft's own word too: a program it gives a version, with a purl that has none, is not one of unknown version (Codex, RK4 round 4).
+    const said = typeof component.version === "string" ? component.version.trim() : "";
+    if (!versioned && (said === "" || /^(unknown|\(devel\))$/i.test(said))) names.add(component.name);
+  }
+  return [...names].sort();
 }
 
 /** One plain word for `cybershield:platform` (guide §4.1): `Vercel` → `vercel`; anything else is left out. */
@@ -283,7 +373,7 @@ function applicationUnit(unit, collected, folder) {
   properties.push(prop("evidence", "declared"));
   const platform = platformWord(unit.where?.platform);
   if (platform) properties.push(prop("platform", platform));
-  return { unit: { "bom-ref": unit.bom_ref, type: "application", name: unit.name, version: lock.commit, properties, components }, edges: [...edges, ...(direct.length > 0 ? [{ ref: unit.bom_ref, dependsOn: direct }] : [])] };
+  return { unit: { "bom-ref": unit.bom_ref, type: "application", name: unit.name, ...(lock.commit ? { version: lock.commit } : {}), properties, components }, edges: [...edges, ...(direct.length > 0 ? [{ ref: unit.bom_ref, dependsOn: direct }] : [])] };
 }
 
 /** A collected host as a unit: its packages under one operating-system component, and its facts (guide §6.4). */
@@ -378,11 +468,26 @@ function main(argv) {
   const remoteRead = run("git", ["-C", root, "config", "--get", "remote.origin.url"]);
   const remote = remoteRead.status === 0 ? remoteRead.stdout.trim() || null : null;
   const units = [];
-  const dependencies = [{ ref: instance.bom_ref, dependsOn: instance.units.map((unit) => unit.bom_ref) }];
+  // A unit left out (a machine that is not the stack's server) is not in the file: neither a unit nor an edge to one.
+  const inFile = instance.units.filter((unit) => collection.units?.[unit.name]?.status !== "left out");
+  const dependencies = [{ ref: instance.bom_ref, dependsOn: inFile.map((unit) => unit.bom_ref) }];
   const summary = [];
   for (const unit of instance.units) {
     const entry = collection.units?.[unit.name] ?? { status: "not collected", code: "no_route", reason: "the collection has no result for it" };
-    if (entry.status === "collected" && unit.kind === "application") {
+    if (entry.status === "left out") {
+      summary.push({ unit: unit.name, status: "left out", reason: entry.reason });
+    } else if (entry.status === "collected" && unit.kind === "application" && unit.where?.release) {
+      let release;
+      try {
+        release = releaseUnit(unit, entry, folder);
+      } catch {
+        fail(`The collected file of ${plain(unit.name)} cannot be read: run scripts/collect.mjs again.`);
+      }
+      units.push(release.unit);
+      dependencies.push(...release.edges);
+      const unknown = release.programs;
+      summary.push({ unit: unit.name, status: "collected", step: stepOf(unit), packages: release.unit.components.filter((component) => typeof component.purl === "string").length, notes: release.notes, ...(unknown.length > 0 ? { version_unknown: unknown } : {}) });
+    } else if (entry.status === "collected" && unit.kind === "application") {
       let app;
       try {
         app = applicationUnit(unit, entry, folder);
@@ -392,7 +497,8 @@ function main(argv) {
       units.push(app.unit);
       dependencies.push(...app.edges);
       const onHost = typeof unit.where?.host === "string";
-      summary.push({ unit: unit.name, status: "collected", packages: app.unit.components.length, notes: [...(Array.isArray(unit.dev_shipped) && unit.dev_shipped.length > 0 ? [] : [DEV_NOTE]), ...(onHost ? [HOST_PLATFORM_NOTE, ...HOST_APP_NOTES] : [PLATFORM_NOTE])] });
+      const where = entry.from === "host" ? [HOST_PLATFORM_NOTE, HOST_FOLDER_NOTE, HOST_APP_NOTES[1], comparedNote(entry.compared)] : onHost ? [HOST_PLATFORM_NOTE, ...HOST_APP_NOTES] : stepOf(unit) === 3 ? [PLATFORM_NOTE, SOURCE_NOTE, ...(entry.checkout_moved ? [MOVED_NOTE] : [])] : [PLATFORM_NOTE];
+      summary.push({ unit: unit.name, status: "collected", step: stepOf(unit), packages: app.unit.components.length, notes: [...(Array.isArray(unit.dev_shipped) && unit.dev_shipped.length > 0 ? [] : [DEV_NOTE]), ...where] });
     } else if (entry.status === "collected" && unit.kind === "host") {
       let host;
       try {
@@ -401,7 +507,7 @@ function main(argv) {
         fail(`The collected packages of ${plain(unit.name)} cannot be read: run scripts/collect.mjs again.`);
       }
       units.push(host);
-      summary.push({ unit: unit.name, status: "collected", packages: host.components[0].components.length, notes: [] });
+      summary.push({ unit: unit.name, status: "collected", step: stepOf(unit), packages: host.components[0].components.length, notes: [] });
     } else if (entry.status === "collected") {
       let built;
       try {
@@ -411,7 +517,8 @@ function main(argv) {
       }
       units.push(built.unit);
       dependencies.push(...built.edges);
-      summary.push({ unit: unit.name, status: "collected", packages: built.unit.components.filter((component) => typeof component.purl === "string").length, notes: built.notes });
+      const unknown = built.programs ?? [];
+      summary.push({ unit: unit.name, status: "collected", step: stepOf(unit), packages: built.unit.components.filter((component) => typeof component.purl === "string").length, notes: built.notes, ...(unknown.length > 0 ? { version_unknown: unknown } : {}) });
     } else {
       units.push(notCollectedUnit(unit, entry));
       // The runtime note holds for every application on a host, collected or not (Codex, K17 round 2).
@@ -426,12 +533,17 @@ function main(argv) {
     rmSync(path.join(root, ".deployed-stack-sbom", "out", `${recordName(instance)}.build.json`), { force: true });
     const shown = redacted(summary);
     // Each entry's notes too, as when a file is written (Codex, K17 round 4).
-    console.log(json ? JSON.stringify({ file: null, units: shown }, null, 2) : ["No file written: no part was collected.", ...shown.flatMap((entry) => [`  - ${plain(entry.unit)}: ${entry.status === "collected" ? "no packages" : `not collected (${entry.code}): ${plain(entry.reason)}`}`, ...(entry.notes ?? []).map((note) => `      ${plain(note)}`)]), "", "Offer the gap report: node scripts/gap-report.mjs <repository> --target <name>"].join("\n"));
+    // Nothing ran and nothing was a gap: the order of collection goes on (decision 32), and there is no gap to report.
+    const gaps = shown.some((entry) => entry.status === "not collected");
+    const next = gaps ? "Offer the gap report: node scripts/gap-report.mjs <repository> --target <name>" : "Nothing of the stack was there to collect. Next, by the order of collection: node scripts/steps.mjs <repository> --target <name>";
+    console.log(json ? JSON.stringify({ file: null, units: shown }, null, 2) : ["No file written: no part was collected.", ...shown.flatMap((entry) => [`  - ${plain(entry.unit)}: ${entry.status === "collected" ? "no packages" : entry.status === "left out" ? `left out of the file: ${plain(entry.reason)}` : `not collected (${entry.code}): ${plain(entry.reason)}`}`, ...(entry.notes ?? []).map((note) => `      ${plain(note)}`)]), "", next].join("\n"));
     process.exitCode = 1;
     return;
   }
   const rootProperties = [];
   if (instance.environment) rootProperties.push(prop("environment", instance.environment));
+  // The page fills the asset's application from it only while the asset has none (target-as-asset design §5.1).
+  if (instance.application_label) rootProperties.push(prop("application_label", instance.application_label));
   // Only on the person's yes (design §5.4, question 9; guide §4.4).
   if (instance.data_kinds_in_file === true && Array.isArray(instance.data_kinds)) {
     for (const entry of instance.data_kinds) rootProperties.push(prop("data_kinds", entry.kind === "none" ? "none" : `${entry.kind}:${entry.where}`));
@@ -450,24 +562,43 @@ function main(argv) {
     components: units,
     dependencies: mergedEdges(dependencies),
   };
+  // The programs what runs gave with no version: `steps.mjs` reads them, and offers a release artifact (decision 32, step 2).
+  const versionUnknown = [...new Set(summary.filter((entry) => entry.step === 1).flatMap((entry) => entry.version_unknown ?? []))].sort();
   // The file and, beside it, what it was built from: the collection's id and the file's hash, which upload.mjs checks (Codex, K5 round 1).
   const text = `${JSON.stringify(document, null, 2)}\n`;
   let target;
   try {
     target = writeInside(root, ["out", `${recordName(instance)}.cdx.json`], text);
-    writeInside(root, ["out", `${recordName(instance)}.build.json`], `${JSON.stringify({ collection: collection.id, probe_at: collection.probe_at, answers: answersKey(instance), sha256: createHash("sha256").update(text).digest("hex") }, null, 2)}\n`);
+    writeInside(root, ["out", `${recordName(instance)}.build.json`], `${JSON.stringify({ collection: collection.id, probe_at: collection.probe_at, answers: answersKey(instance), sha256: createHash("sha256").update(text).digest("hex"), ...(versionUnknown.length > 0 ? { version_unknown: versionUnknown } : {}) }, null, 2)}\n`);
   } catch (error) {
     fail(plain(error instanceof Error ? error.message : error));
   }
   const shown = redacted(summary);
   const relative = path.relative(root, target);
-  if (json) console.log(JSON.stringify({ file: relative, units: shown }, null, 2));
+  // A file whose only read of the stack is its source says so in one line (amendment 2026-12-20 §2, step 3).
+  // A server's own packages are not the stack: a host unit beside the source still leaves the program unlisted (Codex, RK2 round 1).
+  const kindOf = new Map(instance.units.map((unit) => [unit.name, unit.kind]));
+  const ofTheStack = summary.filter((entry) => entry.status === "collected" && entry.packages > 0 && kindOf.get(entry.unit) !== "host");
+  const sourceOnly = ofTheStack.length > 0 && ofTheStack.every((entry) => entry.step === 3);
+  // A machine that is not the stack's server (decisions 33 and 35): the environment is said, so a default is never silent.
+  const notServer = summary.some((entry) => entry.status === "left out");
+  const environment = notServer ? `Environment: ${instance.environment ?? "not set"}. This machine is not the stack's server${instance.environment === "development" ? ", so development is the default" : ""}; the person may change it (scripts/answers.mjs save).` : null;
+  // Not when a release unit of this file already gives it.
+  const offer = versionUnknown.length > 0 && !summary.some((entry) => entry.step === 2 && entry.status === "collected") ? `A release artifact can give ${versionUnknown.length === 1 ? "this program its version" : "these programs their versions"}, as a unit of its own: node scripts/steps.mjs <repository> --target <name>` : null;
+  if (json) console.log(JSON.stringify({ file: relative, units: shown, ...(sourceOnly ? { program_not_listed: PROGRAM_NOT_LISTED } : {}), ...(versionUnknown.length > 0 ? { version_unknown: redacted(versionUnknown), ...(offer ? { offer: "release artifact" } : {}) } : {}), ...(notServer ? { environment: instance.environment ?? null } : {}) }, null, 2));
   else {
     const lines = [`Wrote ${plain(relative)}:`];
     for (const entry of shown) {
-      lines.push(entry.status === "collected" ? `  - ${plain(entry.unit)}: ${counted(entry.packages, "package")}` : `  - ${plain(entry.unit)}: not collected (${entry.code}): ${plain(entry.reason)}`);
+      lines.push(entry.status === "collected" ? `  - ${plain(entry.unit)}: ${counted(entry.packages, "package")}, from step ${entry.step}, ${STEP_WORDS[entry.step]}`
+        : entry.status === "left out" ? `  - ${plain(entry.unit)}: left out of the file: ${plain(entry.reason)}`
+        : `  - ${plain(entry.unit)}: not collected (${entry.code}): ${plain(entry.reason)}`);
       for (const note of entry.notes ?? []) lines.push(`      ${plain(note)}`);
+      // By its module or package name: the page counts it as "Version unknown, not compared" (decision 33).
+      for (const program of entry.version_unknown ?? []) lines.push(`      program ${plain(program)}: version unknown, not compared`);
     }
+    if (sourceOnly) lines.push("", PROGRAM_NOT_LISTED);
+    if (offer) lines.push("", offer);
+    if (environment) lines.push("", environment);
     lines.push("", "Next: run scripts/check.mjs and scripts/privacy.mjs on this file.");
     console.log(lines.join("\n"));
   }

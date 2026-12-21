@@ -332,7 +332,7 @@ async function main(argv) {
     say({ sent: true, status: "accepted", created: response.status === 201, asset: { id: asset.id ?? null, label: asset.label ?? null }, summary: answer?.summary ?? null, scan, warning_count: answer?.warning_count ?? 0, link },
       (shown) => [`Accepted${shown.created ? ", as a new asset" : ""}: ${plain(shown.asset.label ?? "the asset")}.`,
         shown.summary ? `  ${counted(shown.summary.packages, "package")} in ${counted(shown.summary.units, "unit")}; ${plain(shown.summary.not_checked)} not checked.` : null,
-        shown.scan?.status ? `  The advisory scan: ${plain(shown.scan.status)}${shown.scan.counts && typeof shown.scan.counts === "object" ? `: ${countsText(shown.scan.counts)}` : ""}.` : null,
+        shown.scan?.status ? `  The match run: ${plain(shown.scan.status)}${shown.scan.counts && typeof shown.scan.counts === "object" ? `: ${countsText(shown.scan.counts)}` : ""}.` : null,
         shown.link ? `  See it: ${plain(shown.link)}` : null,
         answerSaved ? null : "  The asset's id could not be saved in stack.json, or the saved answers changed during the upload. Ask the person whether to save it as the deployment target's asset with answers.mjs."].filter(Boolean).join("\n"));
     return;

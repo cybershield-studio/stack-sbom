@@ -10,6 +10,7 @@
  */
 
 import { coverageFor } from "./reader.mjs";
+import { stepOf } from "./stack.mjs";
 
 /** `1.55.0` against `1.55.0`: -1 older, 0 the same, 1 newer; null when either is not a version. */
 export function compareVersions(found, tested) {
@@ -101,6 +102,9 @@ function answer(probe, unit, instance, facts, routes) {
       return facts.aws?.[unit.name]?.target_read ?? null;
     case "ecs_image_digest":
       return facts.aws?.[unit.name]?.image_digest ?? null;
+    // Route K: whether the release file is in the work folder, taken and checked (probe.mjs reads its record).
+    case "release_file_given":
+      return facts.release?.[unit.name]?.given ?? null;
     case "lockfile_exact": {
       // By the application itself: its lockfile at its saved live commit (Codex, K6 rounds 2 and 6). Not probed: could not tell.
       const byUnit = facts.lockfile_exact;
@@ -123,6 +127,22 @@ function ruleFor(rule, unit, facts) {
   return (rule.no_when ?? []).find((when) => host[when.fact] === true) ?? rule.no;
 }
 
+/**
+ * Why a host that is this machine gives no unit of its own, or null
+ * (amendment 2026-12-20). The person said it is not the server the stack
+ * runs on (decision 35): its packages say nothing about the stack. Or it is
+ * a Mac (decision 33): never the server, and Docker Desktop's Linux VM is
+ * not a host the person runs. Its containers are still read (route C). An
+ * answer saved before the question has no `server`: it is collected as
+ * before, and `answers.mjs show` lists the question as open.
+ */
+export function hostLeftOut(unit, local) {
+  if (unit?.kind !== "host" || unit.where?.here !== true) return null;
+  if (unit.server === false) return "the person said this machine is not the server the stack runs on, so its own packages are not collected";
+  if (local?.platform === "darwin") return "this machine is a Mac, not the stack's server: its own packages are not collected, and Docker Desktop's Linux VM is not a host you run";
+  return null;
+}
+
 /** The matrix row of a part: its kind and the shape of its `where`. */
 export function rowOf(unit, routes) {
   const shape = unit.where && typeof unit.where === "object" ? Object.keys(unit.where)[0] : null;
@@ -135,8 +155,11 @@ export function rowOf(unit, routes) {
  * `where` is not answered, or that no row covers, is not supported, by name.
  */
 export function capabilityOf(unit, instance, facts, routes) {
-  const base = { unit: unit.name, kind: unit.kind };
+  const base = { unit: unit.name, kind: unit.kind, step: stepOf(unit) };
   const row = rowOf(unit, routes);
+  // Left out, not a gap: no unit of it goes into the file, and no probe of its own decides it.
+  const leftOut = hostLeftOut(unit, facts.local);
+  if (leftOut) return { ...base, row: null, route: null, evidence: null, result: "left out", code: null, decided_by: null, reason: leftOut };
   // `code`: the code of `cybershield:not_collected` (guide §4.4). No route for the part is `no_route`;
   // a probe that could not read its answer is `no_access`; otherwise the probe's own rule says.
   if (!unit.where) return { ...base, row: null, route: null, evidence: null, result: "not supported", code: "no_route", decided_by: null, reason: "where it runs is not answered yet" };
@@ -155,7 +178,8 @@ export function capabilityOf(unit, instance, facts, routes) {
     if (value === null) return { ...result, result: "not supported", code: "no_access", decided_by: probe, reason: `could not tell: ${rule.question.replace(/\?$/, "").toLowerCase()}` };
     const no = ruleFor(rule, unit, facts);
     // An AWS probe says which of its causes it was, in the route's own words (aws-ecs.mjs), never a name or an id.
-    const aws = rule.detailed ? facts.aws?.[unit.name] : null;
+    // A release file says its own, too: a checksum mismatch, a refused archive.
+    const aws = rule.detailed ? facts.aws?.[unit.name] ?? facts.release?.[unit.name] : null;
     const outcome = { ...result, result: no.result, code: aws?.code ?? no.code, decided_by: probe, reason: typeof aws?.why === "string" ? aws.why : no.reason, ...(no.fix ? { fix: no.fix } : {}) };
     if (no.result === "not supported") return outcome;
     result = outcome;
@@ -223,6 +247,32 @@ export function unsettledOf(result) {
   ];
 }
 
+/**
+ * Whether anything of the stack runs (decision 32, step 1). A host's own
+ * packages are not the stack. False sends the run to step 2, a release
+ * artifact, then step 3, the source (`steps.mjs`). Null when a host's
+ * containers were not listed: not known.
+ *
+ * What runs is not what can be collected (Codex, RK2 round 3): an
+ * application on a platform, a container on ECS and an application run from
+ * source on a host run on the person's word, whatever their probes say; a
+ * container on a host runs when the host lists one for it, also when Syft
+ * is missing; a running container still to offer as a unit runs too.
+ */
+export function runsOf(instance, facts, parts, unnamed = []) {
+  // A container the answers do not name counts as the stack's on its server. On a machine the person said is not the server
+  // (or a Mac), it may be another project's: whether the stack runs is then not known, and the person says (Codex, RK2 round 6).
+  const notServer = new Set(instance.units.filter((unit) => hostLeftOut(unit, facts.local)).map((unit) => unit.name));
+  if (unnamed.some((container) => container.ecs || !notServer.has(container.host))) return true;
+  const said = instance.units.some((unit) => unit.kind !== "host" && stepOf(unit) === 1 && unit.where && (typeof unit.where.platform === "string" || unit.where.aws_ecs || (unit.kind === "application" && typeof unit.where.host === "string")));
+  if (said) return true;
+  const listed = instance.units.some((unit) => unit.kind === "container" && typeof unit.where?.host === "string" && containersOf(unit, (facts.hosts ?? {})[unit.where.host]).length > 0);
+  if (listed) return true;
+  // A host whose containers were not listed, also one that could not be reached or has no answer for where it is: not known,
+  // never "nothing runs" (Antigravity, RK2).
+  return unnamed.length > 0 || parts.some((part) => part.kind === "host" && part.listing?.listed !== true) ? null : false;
+}
+
 /** The ECS target of a unit, as stack.mjs keys it: units of one service, schedule or stack read one task definition. */
 const ecsGroupKey = (ecs) => JSON.stringify([ecs.profile, ecs.region, ecs.stack ?? null, ecs.cluster ?? null, ecs.service ?? null, ecs.schedule ?? null]);
 
@@ -241,6 +291,8 @@ export function plan(instance, facts, routes) {
     // An application run from source is asked about, never assumed absent: the host's listing cannot show it (TA1 rule 5).
     const source = instance.units.some((other) => other.kind === "application" && other.where?.host === unit.name);
     const listing = listingOf(host);
+    // A machine that is not the server runs no application of the stack from source: nothing to ask.
+    if (capability.result === "left out") return { ...capability, ...(listing ? { listing } : {}), ask_source_application: false };
     const extra = { ...(listing ? { listing } : {}), ask_source_application: !source };
     if (capability.result === "not supported") return { ...capability, ...extra };
     return { ...capability, compared: hostCoverage(host), outside: host?.outside ?? null, ...extra };
@@ -288,5 +340,5 @@ export function plan(instance, facts, routes) {
   const syft = facts.local?.syft ?? null;
   const syftNewer = compareVersions(syft, routes.syft_tested) === 1;
   // `way`: installed, or downloaded by the skill (scripts/syft.mjs); absent in a probe record from before the download.
-  return { parts, unnamed, ambiguous: ambiguousParts, syft: { found: syft, tested: routes.syft_tested, ...(facts.local?.syft_way ? { way: facts.local.syft_way } : {}), ...(syftNewer ? { note: routes.probes.syft_here.newer } : {}) } };
+  return { parts, unnamed, ambiguous: ambiguousParts, runs: runsOf(instance, facts, parts, unnamed), syft: { found: syft, tested: routes.syft_tested, ...(facts.local?.syft_way ? { way: facts.local.syft_way } : {}), ...(syftNewer ? { note: routes.probes.syft_here.newer } : {}) } };
 }

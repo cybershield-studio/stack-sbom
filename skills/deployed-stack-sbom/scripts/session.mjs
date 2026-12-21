@@ -16,7 +16,7 @@ import { awsLabel } from "./aws-ecs.mjs";
 import { commandList } from "./host-script.mjs";
 import { readDockerfile } from "./dockerfile.mjs";
 import { fail, fileName, plain } from "./cli.mjs";
-import { fileProblems, savedProblems } from "./stack.mjs";
+import { RELEASE_TAG, fileProblems, savedProblems } from "./stack.mjs";
 
 export { fail, fileName, onlyArgument, plain, redacted } from "./cli.mjs";
 export { DEFAULT_WATCH_URL, freeCheckAddress, isWatchAddress, watchAddress } from "./stack.mjs";
@@ -122,6 +122,46 @@ export function currentProbe(root, instance, hash = null) {
   return { probe, plan: plan(instance, probe.facts, ROUTES) };
 }
 
+/** A tag's name the scripts take: plain characters only, so it can be printed and put in an address as it is. */
+export const TAG_NAME = RELEASE_TAG;
+
+/**
+ * The state of the checkout, for the order of collection (decision 32,
+ * amendment 2026-12-20 §3): its commit, whether its working tree is clean,
+ * and the tag `HEAD` is exactly at. Read with git, which writes nothing here:
+ * no optional lock, and no file-system monitor the repository's own
+ * configuration could name. The skill's own folder is not the person's
+ * change, so it is left out of "clean": without that, a release would never
+ * be offered after the first save.
+ *
+ * `git status` runs the clean or process filter a repository's own
+ * configuration names, on a changed file: a program the checkout brings.
+ * When the repository's or the worktree's configuration names one, the
+ * status is not run, and `clean` is null (Codex, RK2 round 1). A filter in
+ * the person's own global configuration, such as Git LFS, is theirs. A
+ * submodule is compared by its commit only: no git runs inside it.
+ *
+ * @returns `{ git: false }` when the folder is no checkout with a commit; else
+ *   `{ git: true, commit, clean, tag }`, `clean` null when it could not be
+ *   read, `tag` null when `HEAD` is at none the scripts take.
+ */
+export function checkoutState(root) {
+  const git = (...args) => run("git", ["-C", root, "--no-optional-locks", "-c", "core.fsmonitor=false", ...args]);
+  const head = git("rev-parse", "--verify", "HEAD^{commit}");
+  const commit = head.status === 0 ? head.stdout.trim() : "";
+  // SHA-1 names only, as every saved commit of the skill (stack.mjs `commit`): a SHA-256 repository is not read (Codex, RK2 round 4).
+  if (!/^[0-9a-f]{40}$/.test(commit)) return { git: false };
+  const described = git("describe", "--exact-match", "--tags", "HEAD");
+  const tag = described.status === 0 ? described.stdout.trim() : "";
+  const state = { git: true, commit, tag: TAG_NAME.test(tag) ? tag : null };
+  // Exit 1 with no output: no such key. Anything else, a key included, leaves the status not run.
+  const filters = git("config", "--show-scope", "--get-regexp", "^filter\\..*\\.(clean|smudge|process)$");
+  const own = filters.status === 1 && filters.stdout.trim() === "" ? [] : filters.status === 0 ? filters.stdout.split("\n").filter((line) => /^(local|worktree)\t/.test(line)) : null;
+  if (own === null || own.length > 0) return { ...state, clean: null };
+  const status = git("status", "--porcelain", "--ignore-submodules=dirty", "--", ".", `:(exclude)${FOLDER}`);
+  return { ...state, clean: status.status === 0 ? status.stdout.trim() === "" : null };
+}
+
 /** `ssh -G <name>`'s host name, or undefined. */
 function resolvedHost(name) {
   const config = run("ssh", ["-G", name]);
@@ -145,7 +185,7 @@ export function aliasConfigured(alias) {
 }
 
 /**
- * Runs one of the fixed scripts on a host: `sh -s` here (Linux only), or
+ * Runs one of the fixed scripts on a host: `sh -s` here (Linux, or macOS, where only Docker answers: decision 33), or
  * `ssh -o BatchMode=yes <alias or [user@]host> sh -s` with the script on standard input.
  * `complete` says whether the output ran to its end.
  *
@@ -155,7 +195,9 @@ export function aliasConfigured(alias) {
  */
 export function runOnHost(unit, script, complete, { checkAlias = true } = {}) {
   if (unit.where?.here) {
-    if (process.platform !== "linux") return { status: "not-linux" };
+    // A Mac has no host packages to read, but its Docker answers the same scripts (route C, decision 33): the host's own
+    // unit is left out by the plan (capability.mjs hostLeftOut), not here, so the run goes on to its containers.
+    if (process.platform !== "linux" && process.platform !== "darwin") return { status: "not-linux" };
     const result = run("sh", ["-s"], { input: script });
     return complete(result) ? { status: "ok", stdout: result.stdout } : { status: "broken" };
   }

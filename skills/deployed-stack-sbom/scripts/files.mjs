@@ -21,9 +21,10 @@ export const FOLDER = ".deployed-stack-sbom";
  * and a team shares it). The probe and collection records and the built file
  * name hosts, images and registries; the gap report is the person's to send.
  * The standard copy lists every package, Grype's findings say which are
- * vulnerable, and Grype's database is large (export design §5a.2).
+ * vulnerable, and Grype's database is large (export design §5a.2). A
+ * release file and a saved image are large, and are another party's files.
  */
-export const IGNORED = ["probes/", "parts/", "out/", "uploads/", "export/", "grype/", "grype-db/", "gap-report.txt", "*.draft.json", ".*.tmp", "*.lock"];
+export const IGNORED = ["probes/", "parts/", "out/", "uploads/", "export/", "grype/", "grype-db/", "release/", "images/", "gap-report.txt", "*.draft.json", ".*.tmp", "*.lock"];
 
 /**
  * The folder `<root>/.deployed-stack-sbom/<...folders>`, made when missing,

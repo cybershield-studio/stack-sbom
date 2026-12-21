@@ -17,6 +17,19 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
+/** A folder name that is, or holds as a word, one of these is a test folder: `_integration-test`, `e2e`; never `latest` or `contest`. */
+export const TEST_FOLDER_WORDS = new Set(["test", "tests", "e2e", "spec", "specs", "fixture", "fixtures", "integration"]);
+/** A folder for a platform's build tooling: `mobile/android` (a Gemfile.lock for its build tools). Not `mobile` alone: a mobile application owns its lockfile. */
+const TOOLING_FOLDER_WORDS = new Set(["android", "ios"]);
+
+/**
+ * The part of a folder's path that names tests or build tooling, or
+ * undefined: a lockfile under it may not be an application's. One rule for
+ * `detect.mjs` and for the source step of `steps.mjs`.
+ */
+export const toolingFolder = (folder) => (folder === "." ? undefined
+  : folder.split("/").find((part) => part.toLowerCase().split(/[^a-z0-9]+/).some((word) => TOOLING_FOLDER_WORDS.has(word) || TEST_FOLDER_WORDS.has(word))));
+
 /** The tool-state folders whose one named file is read, and what it says (clues §3, decision 1). */
 export const TOOL_STATE = {
   ".vercel": { file: "project.json", platform: "Vercel" },

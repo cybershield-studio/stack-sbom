@@ -56,7 +56,8 @@ function reportLines(record) {
   };
   let count = 0;
   plan.parts.forEach((part, index) => {
-    if (part.result === "supported") return;
+    // Left out is the person's word or the machine's kind (decisions 33 and 35), not a gap.
+    if (part.result === "supported" || part.result === "left out") return;
     count += 1;
     lines.push("", `Part ${index + 1} (${part.kind}): ${part.result}`);
     lines.push(`  matrix row: ${part.row ?? "none"}${part.route ? `, route ${part.route}` : ""}`);

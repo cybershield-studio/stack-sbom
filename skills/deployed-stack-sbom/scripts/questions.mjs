@@ -10,7 +10,7 @@ export const VALUES = {
   kind: ["host", "container", "application"],
   exposure: ["internet", "host", "internal"],
   image_source: ["own", "published"],
-  environment: ["production", "staging", "development", "other"],
+  environment: ["production", "staging", "development", "mixed", "other"],
   data_kind: ["card_payments", "personal_data", "credentials", "none"],
   data_where: ["here", "managed_service"],
 };

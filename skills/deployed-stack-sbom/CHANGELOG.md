@@ -10,6 +10,82 @@ them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
 
+## Release 13 (2026-12-20)
+
+### Added
+
+- Coolify, Dokploy and ARTEX are compared as applications, against the
+  security advisories each project publishes in its own GitHub repository.
+  The check and `references/coverage.md` name that source. ARTEX is also
+  read from a release binary, by its Go module.
+- The application a deployment target belongs to, when the person names
+  it. The skill saves it as `application_label` and writes it in the file.
+  AppSec Watch shows the assets that share an application together. The
+  skill never asks for it.
+- The environment `mixed`, for one host that serves staging and
+  production.
+- An application run from source on a host is read from its folder on the
+  host (`host_folder`), so the folder no longer needs to be a git
+  checkout. When the repository and the host's commit are known too, the
+  build says whether the two lockfiles have the same packages.
+- The order of collection: what runs, then a release artifact, then the
+  source. `scripts/steps.mjs` says which step comes next for a checkout,
+  and why. A stack that runs nowhere yet is read from its source: the
+  lockfiles at the checkout's commit, as a deployment target of its own.
+  The summary says in one line that the program itself is not listed.
+- Route K, a release artifact: the skill reads a release file you name, a
+  program or a `.zip`, `.tar.gz` or `.tgz` of one, when nothing of the
+  stack runs, or when the stack's own program was collected with no
+  version. It is offered only for a clean checkout exactly at a tag.
+  The skill gives the release page's address, downloads a file only after
+  your yes for its address, checks it against the release's checksum
+  file, and unpacks it with its own reader. A checksum mismatch stops. A
+  file with no checksums is said as not verified. Nothing of a release is
+  run. The unit's evidence is `release`, and a release with no other unit
+  is a deployment target of its own.
+- The question "Is this machine the server this stack runs on?", asked
+  before a machine's own packages are collected, and saved as the host
+  unit's `server`. On a no, the machine's packages stay out of the file.
+- The skill runs on a Mac: a Mac is never the server, so its own packages
+  are left out, and the run goes on to its containers. A container there
+  that your answers do not name may be another project's: the skill then
+  asks, and `steps.mjs --nothing-runs` is your word that none is of the
+  stack.
+- Docker Desktop on a Mac: the containers that run there are read, and
+  the Mac's own packages are not. The environment is `development`
+  unless you say another.
+- An image built on this machine, with no registry digest, is read: with
+  your yes, after its size is shown, `collect.mjs --save-image <id>` has
+  Docker save it to a file in the work folder, Syft reads the file, and
+  the skill removes it. The unit is named by the image's id.
+- A program found with no version is named in the build's summary, with
+  "version unknown, not compared", and a release artifact is offered for
+  it.
+- The check names a unit that was read from a release artifact.
+
+### Changed
+
+- A new host that is this machine is saved only with the answer to the
+  server question. Answers saved before the question still collect the
+  machine's packages, and `answers.mjs show` lists the question as open.
+- The approved command list names the git commands that read the
+  checkout's state, the release file's download and unpack, and the save
+  of an image built on this machine. The collection script on a host also
+  reads each image's id and size. The list's hash changes, so a saved
+  approval is asked for again.
+- The upload report and the steps say "match run" for AppSec Watch's
+  matching, where they said "scan" or "advisory scan": a scan is what
+  Syft or Trivy does to collect the file.
+- Two read-only scripts join the approved command list: one finds an
+  application's lockfile on its host, one reads it. The list's hash
+  changes, so a saved approval is asked for again.
+
+### Fixed
+
+- The check that makes a large file smaller reads a file that starts with
+  a byte order mark, as the reader does. Before, such a file over 4 MB was
+  called unreadable.
+
 ## Release 12 (2026-12-15)
 
 ### Added

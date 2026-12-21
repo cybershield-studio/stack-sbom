@@ -33,7 +33,7 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fail, onlyArgument, plain, redacted } from "./cli.mjs";
 import { TARGET_TYPES, UNIT_KIND_OF, fileProblems, isObject, proposeName, savedProblems, targetOf } from "./stack.mjs";
-import { TASK_DEFINITION_FILE, TOOL_STATE, readGitRemotes, readInside, readNetlifyState, readTaskDefinition, readVercelProject, readWrangler } from "./clues.mjs";
+import { TASK_DEFINITION_FILE, TEST_FOLDER_WORDS, TOOL_STATE, toolingFolder, readGitRemotes, readInside, readNetlifyState, readTaskDefinition, readVercelProject, readWrangler } from "./clues.mjs";
 import { coverageFor } from "./reader.mjs";
 import { readDockerfile, windowsImage } from "./dockerfile.mjs";
 import { privateKinds } from "./private-values.mjs";
@@ -99,7 +99,6 @@ const BUILD_SYSTEMS = [
  * `_integration-test`. Not `mobile` alone: a mobile application owns its
  * lockfile (Codex, fixes round 4).
  */
-const TOOLING_FOLDER_WORDS = new Set(["android", "ios"]);
 
 /** Why a lockfile, when lockfiles are the only evidence, may not be the application's: one line each, or none. */
 function lockfileDoubts(lock, buildFiles, lockPaths) {
@@ -112,7 +111,7 @@ function lockfileDoubts(lock, buildFiles, lockPaths) {
     doubts.push(`this repository also builds with ${file.system} (${file.path}), which has no lockfile here: ${lock.path} may be for build tooling`);
     break;
   }
-  const tooling = folder === "." ? undefined : folder.split("/").find((part) => part.toLowerCase().split(/[^a-z0-9]+/).some((word) => TOOLING_FOLDER_WORDS.has(word) || TEST_FOLDER_WORDS.has(word)));
+  const tooling = toolingFolder(folder);
   if (tooling) doubts.push(`${lock.path} is under ${tooling}, a folder for tooling or tests: it may be for build tooling`);
   return doubts;
 }
@@ -178,7 +177,6 @@ const DEPLOY_SCRIPT = /(?:^|[-_.])deploy(?:[-_.]|$)/i;
 const TEST_FILE = /\.(?:test|spec)\.[a-z]+$/;
 
 /** A folder name that is, or holds as a word, one of these is a test folder: `_integration-test`, `e2e`; never `latest` or `contest`. */
-const TEST_FOLDER_WORDS = new Set(["test", "tests", "e2e", "spec", "specs", "fixture", "fixtures", "integration"]);
 const PURPOSE_WORDS = { test: "looks like a test file", development: "looks like local development" };
 
 /**
@@ -1000,7 +998,7 @@ function compare(units, saved, readInPart = false) {
     problem: null,
     // With the repository read in part, a file not found may be in the part not read (Codex, K14b round 3).
     gone: savedUnits.filter(({ unit }) => unit.detected && !keys.has(unit.detected)).map((entry) => ({ ...ref(entry), detected: entry.unit.detected, readInPart })),
-    unexplained: savedUnits.filter(({ appInstance, unit }) => unit.kind !== "host" && !unit.detected && !touched.has(`${appInstance}\n${unit.name}`)).map(ref),
+    unexplained: savedUnits.filter(({ appInstance, unit }) => unit.kind !== "host" && !(unit.kind === "application" && isObject(unit.where) && (unit.where.source === true || isObject(unit.where.release))) && !unit.detected && !touched.has(`${appInstance}\n${unit.name}`)).map(ref),
   };
 }
 

@@ -20,6 +20,12 @@ folder, with Node.js 24 or later. Give each script the paths it needs:
   units, and which detected unit each unit came from.
 - `scripts/probe.mjs <repository>` checks each part with fixed, read-only
   commands, here and over ssh, and says what can be collected.
+- `scripts/steps.mjs <repository>` says which step of the order of
+  collection comes next: what runs, then a release artifact, then the
+  source.
+- `scripts/release-artifact.mjs <repository>` takes a release file the
+  person names, checks it against the release's checksums, and unpacks it
+  safely. Nothing of it is run.
 - `scripts/gap-report.mjs <repository>` writes what could not be collected,
   in coarse terms, for the person to send or not.
 - `scripts/collect.mjs` and `scripts/build.mjs` collect the hosts, the
@@ -41,7 +47,9 @@ Follow these rules for the whole run.
    nothing. The downloads are Syft's read of each image, inside
    `scripts/collect.mjs`; Syft itself after the person's yes, inside
    `scripts/syft.mjs`; and, when the person picks Grype, Grype's database
-   and, after their yes, Grype's pinned image, inside `scripts/grype.mjs`.
+   and, after their yes, Grype's pinned image, inside `scripts/grype.mjs`;
+   and a release file, after the person's yes for its address, inside
+   `scripts/release-artifact.mjs`.
    Never run an AWS command yourself: the scripts run the approved calls.
 2. Do not open an SBOM file, a `.env` file or a secret store yourself unless
    the person asks you to. Read the scripts' summaries.
@@ -54,7 +62,13 @@ Follow these rules for the whole run.
 7. Never guess the deployment target. One repository can show several,
    such as a staging host, a production host and an application on Vercel,
    each with its own asset. See "Which deployment target" below.
-8. Say "deployment target" to the person, every time, never shortened,
+8. Never run, source or make executable anything from a release file or
+   an image, and never unpack a release file yourself: `unzip` and `tar`
+   do not apply the skill's rules. `scripts/release-artifact.mjs` unpacks,
+   and Syft reads. Never download a file yourself: no `curl`, no `wget`.
+   A download is the script's, and only after the person's yes for that
+   address.
+9. Say "deployment target" to the person, every time, never shortened,
    and "asset" for it in AppSec Watch. Never "instance" alone: the person can
    read it as a machine instance, such as an EC2 instance.
 
@@ -95,7 +109,9 @@ full of commands and tables looks risky, and people stop reading it.
 
 A deployment target is one place the person deploys to, with everything that runs
 there, read through one way in: a host and what runs on it, one application
-on a platform, or the containers of one ECS service, schedule or stack. Each
+on a platform, or the containers of one ECS service, schedule or stack.
+When nothing of the stack runs, the source of the checkout is a deployment
+target by itself ("This machine, and a stack that runs nowhere yet"). Each
 saved deployment target is one asset in AppSec Watch. A unit belongs to the
 deployment target it runs on: never ask the person to group units.
 
@@ -145,8 +161,9 @@ stops halfway.
    Dockerfile builds each image (`docker build -f <file>`). Say in one line
    which scripts you read.
 2. **F1, the one question,** filled in from the clues. For a Host: which
-   host runs it, by its ssh alias or `user@host` (typed under "Other"), or
-   this machine. When `detect` found a host name in a file (a Dokku
+   host runs it, by its ssh alias or `user@host` (typed under "Other"),
+   this machine, or nowhere yet. For this machine, see "This machine, and
+   a stack that runs nowhere yet" below. When `detect` found a host name in a file (a Dokku
    remote), propose it, and save it as `ssh_host` only on the person's yes.
    For a Platform application: the commit it serves now (from the
    platform's dashboard; never assume it; when the person says the platform
@@ -207,6 +224,115 @@ stops halfway.
    each of its units, so it is not offered again. A deployment target made of clues
    only has no key to save: it is offered again, in one line, on a later
    run.
+
+### This machine, and a stack that runs nowhere yet
+
+The skill collects in one order: what runs, then a release artifact, then
+the source. `scripts/steps.mjs` says which step comes next, and why.
+
+1. **This machine, on Linux.** Before anything is saved, ask: "Is this
+   machine the server this stack runs on?" Save the answer as the host
+   unit's `server`, `true` or `false`. A machine's own packages are
+   collected only on a yes: on a no they say nothing about the stack, and
+   stay out of the file. `save` refuses a new host that is this machine
+   with no answer.
+2. **This machine, a Mac.** Do not ask: save `server: false`. A Mac is
+   never the server. Its containers are still read when Docker answers
+   here (Docker Desktop). Save the environment `development` unless the
+   person says another, and say so in the defaults line. The build says
+   the environment again.
+3. **The plan says "LEFT OUT of the file"** for such a host: that is not a
+   gap. Do not offer the gap report for it.
+4. **Nothing runs.** When the person says the stack runs nowhere yet, run
+   `node scripts/steps.mjs <repository> --nothing-runs`. When a probe
+   says "Nothing of the stack runs here", run `node scripts/steps.mjs
+   <repository> --target <name>`. Follow its "Next" line. On a machine
+   that is not the server, a container the answers do not name may be
+   another project's: the script then says what runs is not known. Ask
+   the person. When the container is of the stack, add it and probe
+   again. When none is, add `--nothing-runs` to that command.
+5. **The source** (its step 3): save the draft it prints. The draft has
+   one application unit for each folder with an npm or pnpm lockfile at
+   the checkout's commit, `where` of `{ "source": true }`. It leaves out a
+   workspace's root and a folder for tests or build tooling, and says
+   what to ask for each. Probe, collect
+   and build it as any deployment target. The build prints one line that
+   the program itself is not listed: show it word for word. When the
+   commit has no such lockfile, the source gives nothing: say so.
+
+### An image built on this machine
+
+An image built on this machine has no registry digest, so Syft cannot
+read it from a registry. Over ssh, such an image is not collected yet.
+On this machine:
+
+1. Collect as usual. For such an image the collection says "not
+   collected", with the image's id and size, and reads nothing.
+2. Show the person the size, and ask: "Do I save this image to a file,
+   so that Syft can read it? The file goes to the work folder, and I
+   remove it after the read."
+3. On their yes, run `collect.mjs` again with `--save-image <id>`, the
+   id the collection showed, once for each image. Docker saves that
+   image (`docker image save`), Syft reads the file, and the script
+   removes the file. The image is never run. An image that changed since
+   is shown again, with its new id and size, and not saved.
+4. The build names the unit by the image's id. It never gives the image
+   a version from the checkout's tag.
+5. **A program with no version.** When the build says "program <name>:
+   version unknown, not compared", show the line. The program was built
+   with no version in it, as an image built from a checkout is. Then run
+   `node scripts/steps.mjs <repository> --target <name>`: it offers a
+   release artifact, which gives the version as a unit of its own.
+
+### A release artifact
+
+A release artifact is a file a project publishes for a tag: a program, or
+a `.zip`, `.tar.gz` or `.tgz` of one. The skill reads it when
+`scripts/steps.mjs` says step 2: nothing of the stack runs, or the stack's
+own program was collected with no version. It is offered only when the
+checkout is clean and exactly at a tag.
+
+1. Run `node scripts/release-artifact.mjs <repository> --status`. It says
+   whether a release artifact is offered, and gives the release page's
+   address when the `origin` remote is on GitHub, GitLab or Codeberg. The
+   skill does not know that the release exists: it searches for no file
+   and calls no API. Give the person the address.
+2. Ask with `AskUserQuestion`: "Which release file do I read?" The
+   options: a file already downloaded (its path), the file's address
+   (https), or no file. Choose the file built for the server: the Linux
+   one for the server's processor, not the one for this machine.
+3. Ask: "Does the release publish checksums?" A checksum file is named
+   such as `SHA256SUMS` or `<name>_checksums.txt`. Take its path or its
+   address. On a no, say that the file cannot be verified, and ask the
+   person to confirm before you go on: then pass `--unverified`.
+4. Run `node scripts/release-artifact.mjs <repository> (--file <path> |
+   --url <address>) (--checksums <path> | --checksums-url <address> |
+   --unverified)`. Add `--target <name>` when the release joins a
+   deployment target that runs.
+5. **A download needs the person's yes for that address.** With an
+   address, the script first shows each address and its size, and
+   downloads nothing. Show them to the person, and ask for their yes for
+   each address. Only then run the same command with `--yes`. An address
+   with a query is refused: the person downloads that file and gives its
+   path.
+6. **A checksum mismatch stops.** The script removes the file and says
+   "checksum mismatch". Tell the person. Do not take the file again with
+   `--unverified`: a mismatch is not "no checksums".
+7. **A refused archive stops.** The script says what it refused: a path
+   that leaves the folder, a link, a device file, too many entries, or
+   too many bytes. Tell the person. Do not unpack the file another way.
+8. Save the draft the script prints. Without `--target`, the release is a
+   deployment target of its own: named `<repository>-<tag>-release`, its
+   asset labelled `<repository> <tag> (release)`, environment `other`.
+   The person may change the names. A later release is a new deployment
+   target. With `--target`, add the unit to that deployment target's
+   units: what runs and the release stay separate units, and the skill
+   never gives a running image the tag's version.
+9. Probe, collect and build as for any deployment target. The file says
+   the unit was read from a release, and whether its checksum was
+   verified. Show both lines.
+10. With no file (`--none`), save the unit all the same. The file says it
+    was not collected.
 
 ### Every other deployment target
 
@@ -334,13 +460,16 @@ Use this when the person asks for an SBOM of their deployed stack.
      projects": ask which one it is, save that as its `compose_project`,
      and save each other one as its own unit. "Ask whether an application
      also runs from source": ask; on a yes, it is an application unit on
-     that host, with its folder in the repository and the commit checked
-     out there (`references/questions.md`).
+     that host, with the folder it runs from on the host as `host_folder`,
+     and its folder in the repository and the commit the host runs when
+     the person knows them (`references/questions.md`).
    - On ECS: "running in the deployed task … but not described": a
      container of the task no unit names, a sidecar included: offer it as
      a unit, with its container name. A unit with no container name, when
      the task has several, takes one of them. One the person declines is
      said as not covered.
+   - "Nothing of the stack runs here": follow "This machine, and a stack
+     that runs nowhere yet", item 4.
    `collect.mjs` refuses while any of these is open. A running container
    on a host is a unit of the deployment target: save it. When the person declines a
    container of an ECS task, or leaves a host's failed listing as it is,

@@ -66,9 +66,17 @@ function openQuestions(instance) {
   const named = Array.isArray(instance.data_kinds) && instance.data_kinds.some((entry) => entry?.kind !== "none");
   if (named && typeof instance.data_kinds_in_file !== "boolean") open.push("data kinds: may the file name them");
   for (const unit of instance.units) {
-    for (const question of UNIT_QUESTIONS[unit.kind] ?? []) {
-      if (unit[question] === undefined || unit[question] === null) open.push(`${unit.name}: ${question.replace("_", " ")}`);
+    // An application on a host is read from its folder there (TA3); the repository's folder and a commit only compare.
+    // Saved before TA3, with both, it is still read from the repository at that commit.
+    const onHost = unit.kind === "application" && typeof unit.where?.host === "string";
+    const fromRepository = typeof unit.folder === "string" && typeof unit.commit === "string";
+    // A release file (route K) is its own answer: its tag and its file's name.
+    const questions = unit.where?.release ? [] : onHost ? (unit.host_folder || fromRepository ? [] : ["host_folder"]) : UNIT_QUESTIONS[unit.kind] ?? [];
+    for (const question of questions) {
+      if (unit[question] === undefined || unit[question] === null) open.push(`${unit.name}: ${question.replaceAll("_", " ")}`);
     }
+    // Decision 35: asked of a host that is this machine, before its own packages are collected. Saved before the question: open, and collected as before.
+    if (unit.kind === "host" && unit.where?.here === true && typeof unit.server !== "boolean") open.push(`${unit.name}: server (is this machine the server the stack runs on? On a Mac, save false without asking)`);
   }
   if (!instance.asset) open.push("asset: new, or an update of which one");
   return open;
@@ -100,8 +108,8 @@ function readStack(file) {
 }
 
 /** The instance fields a draft may leave out to keep the saved answer; a unit's, by unit name. An explicit null clears one. */
-const INSTANCE_FIELDS = ["address", "environment", "environment_asked", "data_kinds", "data_kinds_asked", "data_kinds_in_file", "asset", "stop_before_upload", "standard_export"];
-const UNIT_FIELDS = ["where", "exposure", "image_source", "approved_commands", "compose_project", "compose_service", "folder", "dockerfile", "commit", "lockfile", "dev_shipped", "detected", "not_covered"];
+const INSTANCE_FIELDS = ["address", "environment", "environment_asked", "application_label", "data_kinds", "data_kinds_asked", "data_kinds_in_file", "asset", "stop_before_upload", "standard_export"];
+const UNIT_FIELDS = ["where", "exposure", "image_source", "approved_commands", "compose_project", "compose_service", "folder", "host_folder", "dockerfile", "commit", "lockfile", "dev_shipped", "detected", "not_covered", "server"];
 
 /**
  * The draft with what it leaves out taken from the saved instance of the same
@@ -125,6 +133,8 @@ function filled(draft, stack) {
       for (const field of UNIT_FIELDS) if (next[field] === undefined && old[field] !== undefined) next[field] = old[field];
       // A decline belongs to the place it was given for: a unit moved to another host or task keeps none (Codex, saved decline round 1).
       if (unit.not_covered === undefined && canonical(next.where ?? null) !== canonical(old.where ?? null)) delete next.not_covered;
+      // The server answer is of this machine: a host moved to ssh, or with no place, keeps none (Antigravity, RK2).
+      if (unit.server === undefined && !(isObject(next.where) && next.where.here === true)) delete next.server;
       return next;
     });
   }
@@ -158,6 +168,19 @@ function targetRefusals(instance, stack) {
   if (!target.type || !target.known) return [];
   const twin = instances.find((entry) => entry !== previous && isObject(entry) && Array.isArray(entry.units) && targetKeys(entry).includes(target.key));
   return twin ? [`${target.label} is already the deployment target ${twin.name}: update that one (a draft named ${twin.name}) instead of saving a second deployment target for it`] : [];
+}
+
+/**
+ * Decision 35: a host that is this machine is saved, the first time, with
+ * the person's answer to "is this machine the server the stack runs on?".
+ * Its own packages are collected only on a yes. One saved before the
+ * question keeps none, and is collected as before.
+ */
+function serverRefusals(instance, stack) {
+  const previous = (stack?.instances ?? []).find((entry) => isObject(entry) && entry.name === instance.name);
+  const before = (unit) => (Array.isArray(previous?.units) ? previous.units : []).some((old) => isObject(old) && old.name === unit.name && old.kind === "host" && old.where?.here === true);
+  return instance.units.filter((unit) => unit.kind === "host" && unit.where?.here === true && typeof unit.server !== "boolean" && !before(unit))
+    .map((unit) => `${unit.name} is this machine: ask "Is this machine the server this stack runs on?" and save the answer as its server, true or false. Its own packages are collected only on a yes. On a Mac, do not ask: save false`);
 }
 
 /**
@@ -202,7 +225,11 @@ function merge(stack, instance) {
     // A container on ECS keeps the approved list's hash, as a host does: the skill reaches it with the person's AWS profile (amendment 2026-12-04 §3.4).
     ...(unit.kind === "container" && unit.where?.aws_ecs ? { approved_commands: unit.approved_commands ?? null } : {}),
     ...(unit.kind === "host" ? { approved_commands: unit.approved_commands ?? null } : {}),
+    // Only when answered, and only where it is asked (decision 35): answers saved before the question keep their keys.
+    ...(unit.kind === "host" && unit.where?.here === true && typeof unit.server === "boolean" ? { server: unit.server } : {}),
     ...(unit.kind === "application" ? { folder: unit.folder ?? null, commit: unit.commit ?? null, lockfile: unit.lockfile ?? null, dev_shipped: unit.dev_shipped ?? null } : {}),
+    // Only when set, as `compose_service`: answers saved before TA3 keep their keys, so their probe and build stay current (Antigravity, TA2/TA3 round).
+    ...(unit.kind === "application" && typeof unit.where?.host === "string" && unit.host_folder ? { host_folder: unit.host_folder } : {}),
   }));
   const saved = {
     name: instance.name,
@@ -210,6 +237,10 @@ function merge(stack, instance) {
     bom_ref: bomRef,
     environment: instance.environment ?? null,
     environment_asked: instance.environment_asked ?? instance.environment !== undefined,
+    // Never asked: saved only when the person offers it (target-as-asset design §5.1, decision 4); only when set, so
+    // answers saved before TA2 keep their keys (Antigravity, TA2/TA3 round). One line, as AppSec Watch's reader keeps
+    // it, so the saved answer and the asset say the same (Codex, TA2 round 2).
+    ...(typeof instance.application_label === "string" ? { application_label: instance.application_label.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim() } : {}),
     data_kinds: instance.data_kinds ?? null,
     data_kinds_asked: instance.data_kinds_asked ?? instance.data_kinds !== undefined,
     // Null until the person answers: the file names the data kinds only on a yes (design §5.4, question 9).
@@ -275,6 +306,7 @@ function describe(instance) {
   const lines = [`Deployment target: ${plain(instance.name)}${instance.address ? ` (${plain(instance.address)})` : ""}  bom-ref ${plain(instance.bom_ref)}`];
   lines.push(`  ${targetLine(instance)}`);
   lines.push(`  Environment: ${instance.environment ?? (instance.environment_asked ? "not given" : "not asked")}`);
+  if (instance.application_label) lines.push(`  Application: ${plain(instance.application_label)}`);
   const kinds = instance.data_kinds?.map((entry) => (entry.where ? `${entry.kind} (${entry.where})` : entry.kind)).join(", ");
   const inFile = instance.data_kinds_in_file === true ? ", written in the file" : instance.data_kinds_in_file === false ? ", kept here only" : ", in the file or not: not asked";
   lines.push(`  Data kinds: ${kinds ?? (instance.data_kinds_asked ? "not given" : "not asked")}${kinds ? inFile : ""}`);
@@ -282,8 +314,10 @@ function describe(instance) {
   lines.push(`  Stop before upload: ${instance.stop_before_upload ? "yes" : "no"}`);
   lines.push(`  Standard copy after each build: ${instance.standard_export === true ? "yes" : "no"}`);
   for (const unit of instance.units) {
-    const where = unit.where ? (unit.where.here ? "this machine" : unit.where.ssh_alias ? `ssh ${unit.where.ssh_alias}` : unit.where.ssh_host ? `ssh ${unit.where.ssh_host}` : unit.where.host ? `on ${unit.where.host}` : unit.where.aws_ecs ? ecsWhere(unit.where.aws_ecs) : unit.where.platform) : "where not asked";
+    const where = unit.where ? (unit.where.here ? "this machine" : unit.where.ssh_alias ? `ssh ${unit.where.ssh_alias}` : unit.where.ssh_host ? `ssh ${unit.where.ssh_host}` : unit.where.host ? `on ${unit.where.host}` : unit.where.aws_ecs ? ecsWhere(unit.where.aws_ecs) : unit.where.source ? "the source of this checkout, which nothing runs"
+      : unit.where.release ? `the release ${unit.where.release.tag}, ${unit.where.release.file ? `its file ${unit.where.release.file}` : "no file given"}, which nothing runs` : unit.where.platform) : "where not asked";
     const facts = [unit.kind, where, `exposure ${unit.exposure ?? "not asked"}`];
+    if (unit.kind === "host" && unit.where?.here === true && typeof unit.server === "boolean") facts.push(unit.server ? "the stack's server: its own packages are collected" : "not the stack's server: its own packages are left out");
     if (unit.kind === "container") facts.push(`image ${unit.image_source === "own" ? "you build" : unit.image_source === "published" ? "you pull" : "source not asked"}`);
     if (unit.detected) facts.push(`found as ${unit.detected}`);
     if (Array.isArray(unit.not_covered)) facts.push(`saved as not covered: ${unit.not_covered.join(", ")}`);
@@ -309,9 +343,10 @@ function known(instance) {
   if (Array.isArray(out.units)) {
     out.units = out.units.map((unit) => {
       const kept = pick(unit, ["name", "kind", "bom_ref", ...UNIT_FIELDS]);
-      if (isObject(kept?.where)) kept.where = pick(kept.where, ["here", "ssh_alias", "ssh_host", "host", "platform", "aws_ecs"]);
+      if (isObject(kept?.where)) kept.where = pick(kept.where, ["here", "ssh_alias", "ssh_host", "host", "platform", "aws_ecs", "source", "release"]);
       // A container on ECS: its target's known fields only (Codex, K16 round 2).
       if (isObject(kept?.where?.aws_ecs)) kept.where.aws_ecs = pick(kept.where.aws_ecs, AWS_ECS_KEYS);
+      if (isObject(kept?.where?.release)) kept.where.release = pick(kept.where.release, ["tag", "file"]);
       return kept;
     });
   }
@@ -450,7 +485,7 @@ function main(argv) {
     if (own.length > 0) return { instance: null, problems: own };
     const result = validate(filled(draft, stack));
     if (!result.instance) return result;
-    const refusals = targetRefusals(result.instance, stack);
+    const refusals = [...targetRefusals(result.instance, stack), ...serverRefusals(result.instance, stack)];
     return refusals.length > 0 ? { instance: null, problems: refusals } : result;
   };
   const refuse = (problems) => {
