@@ -11,6 +11,15 @@ them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
 
+## Release 17 (2026-12-22)
+
+### Changed
+
+- The repository's README is rewritten in plain words. It says what the
+  skill reads, that every command on a server is read-only and approved
+  first, that it can also make an SBOM of a release or a repository, and
+  what each requirement is for. The skill itself is unchanged.
+
 ## Release 16 (2026-12-22)
 
 ### Changed
