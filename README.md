@@ -15,7 +15,8 @@ You get a standard CycloneDX file that works with any tool that reads
 CycloneDX. Upload it to [AppSec Watch](https://cybershieldstudio.com/appsec)
 if you want it checked against new advisories every day.
 
-Every command it can run is listed in [its README](skills/stack-sbom/README.md).
+[Its README](skills/stack-sbom/README.md) says what it runs, and how to print the
+full command list.
 
 Made by [CyberShield Studio](https://cybershieldstudio.com).
 

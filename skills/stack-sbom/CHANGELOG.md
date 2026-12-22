@@ -11,6 +11,23 @@ them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
 
+## Release 18 (2026-12-22)
+
+### Changed
+
+- The skill's README is rewritten in plain words, and is ordered by what a
+  person asks first: what a first run does, what it can read, what it runs
+  on a server, and what leaves the machine. It now lists the commands run
+  on each server.
+- The repository's README points to the skill's README for what it runs,
+  and how to print the full command list.
+
+### Fixed
+
+- The skill's README said that an app run from source on a server is read
+  at its commit. Its lockfile is read on the server itself. It also left
+  out Podman from what cannot be read yet.
+
 ## Release 17 (2026-12-22)
 
 ### Changed

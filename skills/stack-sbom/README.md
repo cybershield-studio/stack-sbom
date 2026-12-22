@@ -1,328 +1,308 @@
 # stack-sbom
 
-An agent skill that checks a CycloneDX SBOM (software bill of materials)
-before you upload it to [AppSec Watch](https://cybershieldstudio.com/appsec) by
-CyberShield Studio.
+An agent skill that makes a CycloneDX SBOM (software bill of materials) of
+what you actually run: the server, its containers and your app. It can also
+check an SBOM you already have.
 
-## What works today
+You talk to your coding agent, and the agent runs the scripts in this
+folder. Try one of these:
 
-**Describe your stack.** Ask your coding agent to make an SBOM of your
-deployed stack. The skill reads your repository's files (Compose files,
-Dockerfiles, lockfiles, platform files) and proposes the parts: a host, its
-containers, the application. It asks you what no file can say: where each
-part runs, whether the internet can reach each container and application,
-and whether you build each image.
-It saves your answers in `.stack-sbom/stack.json` in your
-repository. The next run reuses them and asks only what is still open, or
-what changed in the repository. It never reads a `.env` file or the
-value of an environment variable.
+- "Make an SBOM of the deployed stack."
+- "Make an SBOM of this repo. It isn't deployed yet."
+- "Check this SBOM file: `<path>`."
 
-**Start with one deployment target.** A deployment target is one place
-you deploy to, with
-everything that runs there, read through one way in: a host and its
-containers, an application on a platform such as Vercel, or a container
-service such as Amazon ECS. Each deployment target is one asset in AppSec
-Watch. A first run finishes one, your production one if the files show it,
-and shows you its result. On a repository with one Compose file it asks one
-thing before anything runs: which host. It asks your yes before it runs
-anything on your hosts and before anything leaves your machine. Everything
-else starts from a default it tells you once, such as who builds each
-image. Afterwards it offers, in one line, the other deployment targets
-your files show.
+To install it, see [Install](#install).
 
-**The deployment target decides what is in it.** A unit belongs to the
-deployment target it runs on; nobody groups units by hand. The skill reads
-your files for clues to each deployment target: each Compose service (a candidate: the host says which run), a
-platform file (`vercel.json`, `netlify.toml`, `wrangler.toml`, and a
-linked `.vercel/project.json` or `.netlify/state.json`), an ECS task
-definition file, a Dokku or Heroku git remote, and each image built from a
-Dockerfile that no file deploys ("built here, deployed where?"). A clue
-proposes; a probe confirms; you decide. On a host, the units are made from
-what the host lists running, by Compose project and service, before the
-first collection: a declared service that does not run is said, and a
-running container no file declares is offered. On ECS, they are made from
-the deployed task's containers, a sidecar included. Each saved unit
-remembers the detected unit it came from. On later runs the
-skill says only what changed: a unit in no saved deployment target yet (it asks once:
-add it, not now, or not mine), a unit that may be one you saved (it asks),
-or a saved unit whose file is gone (said once; nothing is removed). It also
-says what it doubts, and still lists it: a Compose file that looks like one
-for tests or local development comes last, with the reason; Compose files
-that look like alternative ways to run one stack are named together, with
-what each one adds, and you are asked once which of them you run; a lockfile that may belong to a build's
-tooling, not your application, is said to be; and a Windows container is
-listed with no route, since Windows containers are not collected. An image
-on Amazon ECS is read with your own AWS profile, by fixed, read-only AWS CLI
-calls you approve: they say which image a task runs, or which one ECS starts
-next, and Syft reads that image from ECR with a token the AWS CLI gives for
-that one read. A platform file that runs your image (Fly.io, Render or
-Railway from a Dockerfile, `heroku.yml`), and an image on another cloud
-container service, such as Cloud Run, are found but cannot be collected
-yet. Source you clone on a VM and run there is an application on that host:
-its lockfile is read at the commit checked out there, and the host's own
-packages over ssh. The machine the skill runs on gives a unit of its own
-only when you say it is the stack's server; a Mac never does, and its
-containers are still read when Docker answers there. When nothing of the
-stack runs, the skill goes on in one order: a release artifact, then the
-source, read from the lockfiles at the checkout's commit; a file made
-from the source alone says that the program itself is not listed. An image
-built on that machine has no registry digest: with your yes, after its
-size is shown, Docker saves it to a file in the work folder, Syft reads
-the file, and the skill removes it. A program found with no version is
-named, with "version unknown, not compared", and a release artifact is
-offered for it. A
-release artifact is a file a project publishes for a tag. The skill
-offers it only for a clean checkout exactly at that tag. You name the
-file, by its path or by an https address; the skill downloads only after
-your yes for that address, checks the file against the release's checksum
-file, and unpacks it with its own reader, which refuses a path that
-leaves the folder, a link and a device file. Syft then reads it. Nothing
-of a release is ever run. The skill never reads anything of yours outside the
-repository, such as your ssh configuration, and never prints a git remote's
-user, password or query.
+## What happens on a first run
 
-**Check each part.** With your approval of a printed command list, the skill
-runs fixed, read-only probes here and over your own ssh: the host's release
-and package database, whether Docker runs without `sudo`, which containers
-run and whether their images have a registry digest. No `sudo`, nothing
-written on the host. It then says, for each part, whether it can be
-collected, and why not. For a part it cannot collect, it writes a short gap
-report in coarse terms (no names, no addresses) that you may email to us,
-or not.
+1. **It reads your repo.** Compose files, Dockerfiles, lockfiles and
+   platform files such as `vercel.json` show what you probably run. It never
+   reads a `.env` file.
+2. **It picks one place to start,** production if your files show it, and
+   asks what they can't answer. For a Compose stack that is one question:
+   which host?
+3. **It asks you to approve the commands.** Nothing runs on your servers
+   before that. See [What it runs](#what-it-runs).
+4. **It collects the packages and writes one CycloneDX file.** If it
+   couldn't read a part, the file says "not collected" and why.
+5. **It checks the file,** including for private IP addresses, internal host
+   names and values that look like secrets. You see where each one is and
+   what kind it is, never the value.
+6. **It asks what to do with the file.** Upload it to
+   [AppSec Watch](https://cybershieldstudio.com/appsec), scan it here with
+   Grype, or just keep it.
 
-**Check a file.** Give your coding agent the path of a CycloneDX JSON file,
-and ask it to check the file. The skill runs two scripts on your machine and
-shows you:
+Your answers are saved in `.stack-sbom/stack.json` in your repo, so the next
+run asks only about what changed.
 
-- whether AppSec Watch would accept the file, and why not when it would not;
-- the units in the file (hosts, container images, applications), with their
-  operating system and package count;
-- which packages AppSec Watch will compare against its advisories, and which
-  it will not;
-- any private data in the file: private IP addresses, internal host names and
-  values that look like secrets. The scripts give the place in the file and
-  the kind of thing found, never the value.
+The skill calls each place you deploy to a *deployment target*: a host and
+everything on it, an app on a platform, or an Amazon ECS service. Each one
+gets its own SBOM, and becomes one asset if you upload it. After the first,
+the skill offers the others it found.
 
-The check is the AppSec Watch reader itself, bundled into
-`scripts/reader.mjs`. The answer on your machine is the answer the upload
-gives. A file over 4 MB is first made smaller the way the upload makes it
-smaller, so the counts are the same.
+## What it can read
 
-The scripts send no inventory and no telemetry anywhere, and the skill
-installs nothing. To collect containers, Syft reads each image from its
-registry. With no Syft installed, the skill offers to download it once, and
-only on your yes: about 30 MB (about 90 MB on disk), the tested version,
-checked against the SHA-256 the skill pins and kept in
-`stack-sbom/syft/` in your cache folder, never on a system path.
-When the person picks Grype after the build, Grype downloads its
-vulnerability database (about 220 MB, 3.5 GB on disk once unpacked), and,
-in Docker, its image (about 90 MB). Nothing else is downloaded.
+| What you run | What it reads | What it needs |
+|---|---|---|
+| A Linux server | The packages in its dpkg, apk or rpm database | SSH to the server |
+| Containers on a Docker host | Each running image, by digest, from its registry | Docker usable without `sudo` on that host, and a login to any private registry |
+| Containers on Amazon ECS | The image each task runs, or will start next | The AWS CLI, signed in to a profile that can read the service. Use a read-only one |
+| An app on Vercel, Netlify or a similar platform | Its npm or pnpm lockfile, at the commit that is live | That commit |
+| An app run from source on a server | Its npm or pnpm lockfile, on that server | The folder it runs from |
+| Docker Desktop, or an image built on this machine | The running containers. An image with no registry digest is saved to a file, read and removed, after you say yes | Docker |
+| A release file: a program, `.zip`, `.tar.gz` or `.tgz` | Its contents, checked against the release's checksum file if it has one. Nothing in it is run | A clean checkout at the release's tag, and the file's path or https address |
+| A repo that isn't deployed | Its npm or pnpm lockfiles, at the current commit | Nothing else |
 
-**Collect the hosts and containers, and make the file.** With the same
-approval, the skill lists each host's own packages from its package database
-(dpkg, apk or rpm) with its release, kernel and, on Amazon Linux 2023, its
-dnf update settings. It asks each host which images its containers run, then
-Syft, on your machine, reads each image from its registry by the digest that
-runs, with the registry login your machine already holds. It merges everything into one
-CycloneDX file, with each part's facts (exposure, who builds the image, the
-image's base, its start command), then checks it as above. A part it could
-not collect is in the file as "not collected", with the reason.
+A lockfile lists what was declared, not what is installed. For a deployed
+stack, the running image is the better evidence, so the skill reads that
+first and falls back to a release file, then to the source.
 
-**Upload it, if you want.** With your yes, the skill uploads the file to
-AppSec Watch: as a new asset the first time, as an update of that asset
-after. It needs a token: make it "Upload only" under API access in AppSec
-Watch Settings, since the skill only uploads. Store it once, in your own
-terminal, never in the chat: the first upload without one prints the line
-to run, and that line asks for the token at a hidden prompt. On a Mac:
+For an image you build, the file can also say which packages came from the
+base image and which from your own Dockerfile steps. That tells you whether
+to fix a vulnerability with a new base image or a change of your own. It
+needs Docker with buildx, and it is left out when the image's history
+doesn't match your Dockerfile. If your build bundles npm packages into its
+own files, Syft can't see them: tell the skill, and it adds them from the
+app's lockfile.
+
+### What it can't read yet
+
+- Lockfiles other than npm's and pnpm's
+- An image built on a remote host that was never pushed to a registry
+- Podman and Windows containers
+- Cloud Run and other cloud container services, apart from ECS
+- A platform that runs your Dockerfile, such as Fly.io, Render or Railway
+
+For a part it can't collect, it can write a short gap report with no names
+or addresses in it. Email it to us if you want that part supported. The
+skill doesn't send it.
+
+## What it runs
+
+Before it touches a server, the skill makes a list of the commands and asks
+you to approve it. To read the whole list, say "show the full list first",
+or run this once your answers are saved:
+
+```bash
+node scripts/probe.mjs <repository> --target <name> --dry-run
+```
+
+Your approval covers that exact list and those hosts. If a new version of
+the skill changes the list, it asks again.
+
+**On each server**, over your own SSH, with no `sudo` and nothing written:
+
+- `cat`, `grep` and `uname` for the OS release and kernel
+- `dpkg-query`, `rpm -qa`, or the apk database file, for the package list
+- `docker ps`, `docker info`, `docker inspect` and `docker image inspect`
+  for each running container's name, image, labels and start command
+- `systemctl is-active` and the dnf settings files, for automatic updates
+- For an app run from source, a search for its lockfile, then `cat`
+
+**On your machine:** `git` to read the repo, `ssh`, `syft` to read each
+image, and `docker buildx imagetools inspect` to read a base image's config.
+
+**In AWS, for ECS only:** describe, get and list calls. It never asks for
+environment variables or secrets. The skill can't limit what your AWS
+profile is allowed to do, which is why we suggest a read-only one.
+
+Grype and the upload are not on that list. Each has its own question.
+
+## What leaves your machine
+
+The skill sends no telemetry, and nothing goes to AppSec Watch unless you
+upload. It does download:
+
+- each image, from its registry
+- Syft, if you don't have it and say yes: about 30 MB, checked against a
+  pinned SHA-256
+- Grype's vulnerability database, if you pick Grype: about 220 MB, and 3.5 GB
+  on disk. With no Grype installed, it can run Grype from its Docker image
+  (about 90 MB) after you say yes
+- a release file, if you give an address and say yes
+
+Syft and Grype's Docker database go in `stack-sbom/` in your cache folder
+(`~/Library/Caches` on a Mac, `~/.cache` on Linux). Everything else it writes
+stays in `.stack-sbom/` in your repo.
+
+## Upload to AppSec Watch
+
+This is optional. AppSec Watch compares the file with new advisories every
+day. The first upload creates an asset, and later ones update it.
+
+You need a token. In AppSec Watch Settings, under API access, make one that
+is "Upload only". Then store it from your own terminal, never in the chat.
+On a Mac:
 
 ```bash
 security add-generic-password -U -s appsec-watch-token -a https://cybershieldstudio.com -w
 ```
 
-On Linux, the line uses `secret-tool` (the Secret Service). The token is
-kept in your system's secret store, for that AppSec Watch address only, and
-only the upload script reads it. `APPSEC_WATCH_TOKEN` in the environment
-works too, and is read first. It does not
-send a file with privacy hits you have not looked at, or one that lost the
-packages of a part the last upload had, unless you say so.
+It asks for the token at a hidden prompt. On Linux, the first upload prints
+the matching `secret-tool` line. `APPSEC_WATCH_TOKEN` in the environment also
+works, and is used first.
 
-**Or check it another way.** When the file is ready, the skill asks
-whether you want it checked: by AppSec Watch (uploaded with a token, or
-once in your browser with its free check, which keeps nothing), here by
-Grype, or not at all. Grype runs here and sends nothing of yours: it
-downloads its vulnerability database (about 220 MB, 3.5 GB on disk once
-unpacked) and matches locally. The skill says so before you choose, when
-the database is not here yet, and asks before the download. Without Grype but with Docker, the skill offers to run
-Grype once from its publisher's image, pinned by digest, after you say yes;
-its database is kept once for all your repositories, in
-`stack-sbom/grype-db/` in your cache folder (`~/Library/Caches` on
-a Mac, `~/.cache` on Linux), the one place the skill writes outside your
-repository's `.stack-sbom/`.
-For Grype or any other tool it writes a standard
-copy: one plain CycloneDX file for each part, with no `cybershield:*`
-property and no private value (`scripts/export.mjs`). The package list in
-it is still sensitive; the skill never sends it anywhere.
+The upload stops if the file has possible private data you haven't looked
+at, or if a part that had packages last time has none now.
 
-An application on a platform (Vercel, Netlify and the like) is read from its
-npm or pnpm lockfile at the commit the platform serves, and an image that
-compiles its npm packages into its own files gets its lockfile's packages
-too.
+To try it without a token, upload the file to the free check in your
+browser. It keeps nothing.
 
-For an image you build, the file also says which layers came from its base
-image and which from a step of your Dockerfile, and which layer added each
-package. AppSec Watch then says whether a fix is a new base image or a
-change to your own step. The skill writes these facts only when the image's
-history matches your Dockerfile at the commit that built it. It reads the
-base image's config from its registry with `docker buildx imagetools
-inspect` (nothing is pulled), to check that the base has no `ONBUILD`
-steps and that its layers are your image's first layers. Without Docker
-here, the file has no layer facts and says why. When the base's tag names
-a newer build than the one your image was built on, the file has no layer
-facts until you rebuild the image.
+## Use Grype or another tool
 
-## What does not work yet
+Grype runs on your machine and writes a report page you can open in a
+browser. For any other tool, ask for the standard copy: one plain CycloneDX
+file for each part, without our own `cybershield:*` properties or the private
+values. It is still a list of everything you run, so be careful who gets it.
 
-Lockfiles other than npm's and pnpm's, and images built on a host you
-reach over ssh that have no registry digest. Such an image on this
-machine is read (see above).
+## Keep it current
 
-## Repeat after a deploy
-
-After a first run with the skill, one line at the end of your own deploy
-script keeps the file current:
+An SBOM is out of date after the next deploy. Add this line to the end of
+your deploy script:
 
 ```bash
 sh <path to the skill>/assets/deploy-hook.sh <repository> --target <name>
 ```
 
-It runs every step from your saved answers, with the command list you
-approved, and asks nothing. It uploads only when you saved "do not ask
-before each upload" (`stop_before_upload: false`), with
-`APPSEC_WATCH_TOKEN` set where the deploy runs (or the token in the
-secret store, when the deploy runs on your own machine): make that token
-"Upload only". When you chose Grype or the files, it also writes the
-standard copy; it never runs Grype. It stops, and keeps the file, when the list changed with a new
-version of the skill, when the privacy check finds something, or when a
-part the last upload held has no packages now: each of those needs you. It
-never fails the deploy. For an application on a platform, add
-`--commit <unit>=<commit>` with the commit the deploy serves. The same line
-in cron or launchd catches the host's own package updates between deploys.
-`assets/github-action.yml` is the same for an application alone, on a push
-to the production branch.
+It repeats the run from your saved answers and asks nothing. It never fails
+the deploy.
+
+- **To let it upload,** tell the skill not to ask before each upload, and
+  give it a token as described above.
+- **For an app on a platform,** add `--commit <unit>=<commit>`, with the
+  commit the deploy serves.
+- **For server updates between deploys,** run the same line from cron or
+  launchd.
+- **For an app alone on GitHub,** use `assets/github-action.yml`.
+
+It stops and waits for you when the command list has changed or the privacy
+check finds something. When a part has lost all its packages, it doesn't
+upload.
+
+## Check a file you already have
+
+Give the agent the path of any CycloneDX JSON file. It tells you:
+
+- whether AppSec Watch would accept it, and if not, why
+- the hosts, images and apps in it, with their package counts
+- which packages AppSec Watch would compare, and which it wouldn't
+- where it holds private data
+
+This is the same reader the upload uses, so you get the same answer. It runs
+on your machine and sends nothing.
 
 ## Requirements
 
-Node.js 24 or later. The scripts use Node's standard library, and one
-parser that travels inside the skill: `scripts/yaml.mjs` is the `yaml`
-package (ISC), bundled unchanged, to read Compose files as Docker reads
-them. Nothing is installed. To
-collect containers: [Syft](https://github.com/anchore/syft) 1.55.0 or newer
-on your machine, or, on macOS and Linux, the copy the skill downloads with
-your yes (on Windows, install Syft); ssh to each host with your own configuration, and a login
-to each private registry the images come from. For the layer facts of an
-image you build: Docker with buildx on your machine (optional). To check
-the file here with Grype: [Grype](https://github.com/anchore/grype) 0.121.3
-or newer, or Docker (optional).
+- Node.js 24 or later. There is nothing to `npm install`.
+- [Syft](https://github.com/anchore/syft) 1.55.0 or later, for containers and
+  release files. On macOS and Linux, the skill offers to download it.
+- SSH access, for a server or its containers
+- The AWS CLI, for ECS
+- Optional: Docker with buildx, for the base image facts
+- Optional: [Grype](https://github.com/anchore/grype) 0.121.3 or later, or
+  Docker, to scan the file here
 
 ## Install
 
-The skill is a plain folder. Copy or link this folder into the skills folder
-of your coding agent:
+In Claude Code, the plugin is the easy way. Run these one per message:
 
-| Agent | Folder for all projects |
+```
+/plugin marketplace add cybershield-studio/stack-sbom
+```
+
+```
+/plugin install stack-sbom@stack-sbom
+```
+
+For another agent, or to install by hand, copy or link this folder to:
+
+| Agent | Folder |
 |---|---|
 | Claude Code | `~/.claude/skills/stack-sbom/` |
 | Codex | `~/.codex/skills/stack-sbom/` |
 | Antigravity | `~/.gemini/config/skills/stack-sbom/` |
 | OpenCode | `~/.config/opencode/skills/stack-sbom/` (it also reads `~/.claude/skills/`) |
 
-For example, for Claude Code:
-
-```bash
-cp -R stack-sbom ~/.claude/skills/
-```
-
-Then start a new session and ask: "check this SBOM file: <path>".
+Then start a new session.
 
 ## Run the scripts yourself
 
-From this folder:
+You don't need the agent. From this folder, in the order a run uses them:
 
 ```bash
-node scripts/detect.mjs <repository>     # what does the repository say runs?
+node scripts/detect.mjs <repository>     # what does the repo say runs?
 node scripts/answers.mjs show <repository>
 node scripts/answers.mjs save <repository> --from <draft.json>
 node scripts/syft.mjs --status           # which Syft runs here, or the download it offers
-node scripts/syft.mjs --download         # the download, after your yes
-node scripts/probe.mjs <repository> --target <name> --dry-run
+node scripts/syft.mjs --download
+node scripts/probe.mjs <repository> --target <name> --dry-run          # prints the list and its hash
 node scripts/probe.mjs <repository> --target <name> --approved <hash>
+node scripts/steps.mjs <repository> --target <name>                    # nothing runs? what to read instead
+node scripts/release-artifact.mjs <repository> --status                # is a release file an option?
 node scripts/gap-report.mjs <repository> --target <name>
-node scripts/collect.mjs <repository> --target <name> --approved <hash> [--not-covered <name>]...
+node scripts/collect.mjs <repository> --target <name> --approved <hash>
 node scripts/build.mjs <repository> --target <name>
-node scripts/upload.mjs <repository> --target <name> --yes
-node scripts/export.mjs <repository> --target <name>   # the standard copy, for other tools
-node scripts/grype.mjs <repository> --target <name> --status   # what Grype needs here; runs nothing
-node scripts/grype.mjs <repository> --target <name>    # Grype on the standard copy, here
 node scripts/check.mjs <file>            # would AppSec Watch accept it?
-node scripts/privacy.mjs <file>          # does it carry private data?
+node scripts/privacy.mjs <file>          # does it hold private data?
 node scripts/privacy.mjs <file> --write-minimised <new-file>
+node scripts/grype.mjs <repository> --target <name> --status           # what Grype needs; runs no scan
+node scripts/grype.mjs <repository> --target <name>
+node scripts/export.mjs <repository> --target <name>                   # the standard copy
+node scripts/upload.mjs <repository> --target <name> --yes
+node scripts/repeat.mjs <repository> --target <name>                   # all of it, from your saved answers
 ```
 
-Each script takes `--json` for output another script can read.
+Every script takes `--json`.
 
-| Script | 0 | 1 | 2 |
-|---|---|---|---|
-| `detect.mjs` | something found | nothing found | usage or read error |
-| `answers.mjs` | shown or saved | none saved, saved answers not valid, or the draft refused | usage or read error |
-| `syft.mjs` | Syft can run here (or `--status`) | the download failed | usage error, or no download for this machine |
-| `probe.mjs` | every part supported, a provisional one included (its last check runs when collecting) | a part not supported or supported in part; a host's containers not listed, a running container no unit names, or a unit two Compose projects run | usage error, list not approved, or no saved answers |
-| `gap-report.mjs` | written | every part supported: nothing to report | usage error, or no probe record |
-| `collect.mjs` | every host and container collected | a host or a container not collected | usage error, list not approved, no current probe, or the running units not settled (a declined container of an ECS task, or a host whose containers could not be listed, takes `--not-covered <name>`, the person's word, one for each, or the same name saved on their yes as the unit's `not_covered`, which a repeat takes too, said each run, and said as stale when the probe no longer leaves it; a running container on a host, or a unit two projects run, never does) |
-| `build.mjs` | written | nothing collected: no file, offer the gap report | usage error, or no current collection |
-| `upload.mjs` | accepted | not sent (no token, privacy hits, a part lost) or refused | usage error, or no current file |
-| `export.mjs` | written and checked | a check refused it: nothing written | usage or read error |
-| `grype.mjs` | every part read | Grype failed on a part, or the export refused | usage error, Grype too old, or neither Grype nor Docker; 3: ask first, before the database download (`--download`) or before Docker (`--docker`) |
-| `repeat.mjs` | built, and the standard copy written and the file uploaded when the saved answers say so | stopped: the list changed, or a step stopped; or the standard copy not written | usage error |
-| `check.mjs` | accepted | refused | usage or read error |
-| `privacy.mjs` | nothing found | something found | usage or read error |
+### Exit codes
 
-## Files
+Exit code 2 is a usage or read error in every script. For `probe`,
+`collect`, `build`, `gap-report` and `upload` it also means an earlier step
+is missing, such as an approval or a current file.
+
+| Script | 0 | 1 |
+|---|---|---|
+| `detect.mjs` | Something found | Nothing found |
+| `answers.mjs` | Shown or saved | None saved, or not valid |
+| `syft.mjs` | Syft can run, or `--status` | The download failed |
+| `probe.mjs` | Every part can be collected | A part can't be, or a running container is in no saved answer |
+| `steps.mjs` | The next step is printed | |
+| `release-artifact.mjs` | File taken, or its size shown before your yes | Refused, such as a checksum mismatch |
+| `gap-report.mjs` | Written | Nothing to report |
+| `collect.mjs` | Every part collected or left out on purpose | A part not collected |
+| `build.mjs` | Written | Nothing was collected, so no file |
+| `check.mjs` | Accepted | Refused |
+| `privacy.mjs` | Nothing found | Something found |
+| `grype.mjs` | Every part scanned | A part failed, or the standard copy was refused |
+| `export.mjs` | Written | Refused, nothing written |
+| `upload.mjs` | Accepted | Not sent, or refused |
+| `repeat.mjs` | Everything done | A step stopped, or a part was not collected |
+
+Two special cases:
+
+- `grype.mjs` exits 3 when it needs your yes first: `--download` for the
+  database, `--docker` to run Grype from its image. It exits 2 when there is
+  neither Grype nor Docker.
+- `collect.mjs` exits 2 while a container of an ECS task is in no saved
+  answer, or a host's containers couldn't be listed. To go on without one,
+  add `--not-covered <name>`, with the name the probe printed. A running
+  container on a host can't be skipped this way: save it as a unit.
+
+## Other files here
 
 | File | What it is |
 |---|---|
 | `SKILL.md` | The instructions the agent follows |
-| `scripts/detect.mjs` | Reads the repository and proposes the parts of the stack |
-| `scripts/answers.mjs` | Shows and saves your answers |
-| `scripts/questions.mjs` | The values each answer may take |
-| `scripts/probe.mjs` | Runs the approved probes and prints the plan |
-| `scripts/host-script.mjs` | The fixed script each host runs, and the approved list's hash |
-| `scripts/capability.mjs` | Decides, from the probe facts and `routes.json`, what can be collected |
-| `scripts/gap-report.mjs` | Writes the gap report |
-| `scripts/steps.mjs` | Says which step of the order of collection comes next: what runs, a release artifact, the source |
-| `scripts/release-artifact.mjs` | Takes a release file you name: the download after your yes, the checksum, the record |
-| `scripts/unpack.mjs` | The safe unpack of a `.zip`, `.tar.gz` or `.tgz` release file |
-| `scripts/syft.mjs` | Which Syft runs: the installed one, or the copy it downloads with your yes, checked by its pinned SHA-256 |
-| `scripts/collect.mjs` | Collects each host's own packages, and the containers: their facts on each host, their images by Syft here |
-| `scripts/host-packages.mjs` | The fixed script that lists a host's packages, and their package URLs |
-| `scripts/lockfile.mjs` | The production closure of an npm or pnpm lockfile |
-| `scripts/layers.mjs` | Which layers of an image you build are its base's, and which layer added each package |
-| `scripts/build.mjs` | Makes the SBOM file from what was collected |
-| `scripts/upload.mjs` | Uploads it to AppSec Watch, with your token and your yes |
-| `scripts/export.mjs` | The standard copy: one plain CycloneDX file for each part, for Grype or another tool |
-| `scripts/grype.mjs`, `assets/grype-config.yaml` | Grype on the standard copy, with none of your Grype settings; from its pinned image when Grype is not installed and Docker is |
-| `scripts/repeat.mjs` | Every step again, from your saved answers: the repeat after a deploy |
-| `assets/deploy-hook.sh`, `assets/github-action.yml` | The repeat, for the end of your deploy script, and for a GitHub Actions workflow |
-| `scripts/session.mjs`, `files.mjs`, `dockerfile.mjs` | What the scripts share: the approval and the ssh run, the writer, the Dockerfile reader |
-| `routes.json` | The support matrix: each kind of part, its route and its probes |
-| `scripts/check.mjs` | The check |
-| `scripts/privacy.mjs` | The privacy check |
-| `scripts/private-values.mjs` | What a private value looks like: used by both scripts |
-| `scripts/reader.mjs` | The AppSec Watch reader, generated. Do not edit |
-| `references/coverage.md` | What AppSec Watch compares today, generated. Do not edit |
+| `references/questions.md` | Every question the agent can ask, and the answers it takes |
+| `references/coverage.md` | What AppSec Watch compares today |
 | `references/privacy.md` | What the privacy check looks for |
-| `references/questions.md` | The questions the agent asks, and the values of each answer |
-| `CHANGELOG.md` | What each release changed, newest first |
+| `routes.json` | Each kind of part, how it is read, and the checks it needs |
+| `CHANGELOG.md` | What changed in each release |
+
+`scripts/reader.mjs`, `scripts/yaml.mjs` and `references/coverage.md` are
+generated. Don't edit them. `yaml.mjs` is the
+[`yaml`](https://github.com/eemeli/yaml) package (ISC licence).
 
 ## Licence
 
-Apache-2.0. See `LICENSE`.
+Apache-2.0. See [LICENSE](LICENSE).
