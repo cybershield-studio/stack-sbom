@@ -11,6 +11,14 @@ them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
 
+## Release 16 (2026-12-22)
+
+### Changed
+
+- The READMEs link AppSec Watch to its page,
+  https://cybershieldstudio.com/appsec, and the repository's README says
+  who makes the skill, with a link to https://cybershieldstudio.com.
+
 ## Release 15 (2026-12-21)
 
 ### Added

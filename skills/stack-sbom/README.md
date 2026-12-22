@@ -1,7 +1,7 @@
 # stack-sbom
 
 An agent skill that checks a CycloneDX SBOM (software bill of materials)
-before you upload it to [AppSec Watch](https://cybershieldstudio.com) by
+before you upload it to [AppSec Watch](https://cybershieldstudio.com/appsec) by
 CyberShield Studio.
 
 ## What works today
