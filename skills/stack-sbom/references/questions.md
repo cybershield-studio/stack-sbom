@@ -206,7 +206,7 @@ description is the rest of its choice's words.
 Before asking, run `node scripts/grype.mjs <repository> --target <name>
 --status`. When it prints a note (the text after `For choice 2:`), add
 the note under choice 2, word for word: it says what Grype would download here (its database, about 220 MB
-and 3.5 GB on disk, and its image when Grype runs in Docker), so the
+and 3.5 GB on disk, and Grype itself, or its image when it runs in Docker), so the
 person chooses knowing the size.
 
 | # | Ask | Values | In the draft |

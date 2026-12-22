@@ -4,14 +4,20 @@
  * §5a.2, §5a.3; slice X3).
  *
  *   node scripts/grype.mjs <repository> --target <name> --status [--json]
- *   node scripts/grype.mjs <repository> --target <name> [--names keep|neutral] [--download] [--docker] [--json]
+ *   node scripts/grype.mjs <repository> --target <name> [--names keep|neutral] [--download] [--docker | --download-grype] [--json]
  *   node scripts/grype.mjs --file <inventory.cdx.json> --out <folder> [--json]
  *
- * - `--status` runs nothing and writes nothing. It says, before question 11
+ * - Which Grype (`chooseGrype`; owner, 2026-12-22): an installed one at
+ *   `grype_tested` or newer; else the copy the skill downloaded; else its
+ *   image, when Docker answers; else the person is offered the download.
+ *   Docker comes before the download: nothing new to run on the machine
+ *   itself, and the container sees only the part's file and the database.
+ *   An older installed Grype is left as it is, and never run.
+ * - `--status` runs no scan and writes nothing. It says, before question 11
  *   is asked, what choice 2 would need here: Grype ready, Grype's database
- *   to download first (`DATABASE_SIZE`), Grype from its image in Docker, or
- *   nothing to run it with. The agent adds its note to choice 2, so the
- *   person decides knowing the size.
+ *   to download first (`DATABASE_SIZE`), Grype from its image in Docker,
+ *   Grype's own download, or nothing to run it with. The agent adds its
+ *   note to choice 2, so the person decides knowing the size.
  * - Grype installed with no database yet: it stops and exits 3 unless
  *   `--download`, the person's yes to that download.
  * - It runs `export.mjs` first, then Grype once for each part's file, with
@@ -19,8 +25,14 @@
  *   instance>/`: Grype's JSON for each part and one `findings.json`, each
  *   finding once when two of Grype's matchers report it. The second form
  *   writes beside the export in `<folder>`; the comparison scripts use it.
- * - It never installs Grype. An installed Grype older than `grype_tested`
- *   in `routes.json` stops the run; a newer one runs, with a warning.
+ * - A newer Grype than the tested one runs, with a warning.
+ * - No Grype and no Docker: it prints the offer and exits 3. Only with
+ *   `--download-grype`, the person's yes to Grype and its database, it
+ *   downloads the pinned release by `download.mjs`'s rules, as Syft's: into
+ *   `stack-sbom/grype/<version>/` in the user's cache folder, checked
+ *   against its SHA-256 now and before each part. Nothing is installed. Its
+ *   database is the one the container uses (`grype-db/`). Windows is
+ *   offered no download.
  * - Grype missing and Docker present: it prints the offer and the commands,
  *   and exits 3: the agent asks the person. Only with `--docker`, after
  *   their yes, it runs Grype from `grype_image`, the publisher's image named
@@ -48,11 +60,12 @@
  *   sensitive than the file. Then one offer of AppSec Watch.
  *
  * Exit: 0 every part read; 1 Grype failed on a part (the others still ran)
- * or the export refused; 2 a usage error, Grype too old, Grype and Docker
- * both missing, `--docker` with Grype installed, or no database in the
- * comparison's form (it never downloads one); 3 ask the person first:
- * Grype missing and Docker present (then `--docker`), or no database yet
- * (then `--download`). `--status` exits 0, or 2 on a usage error.
+ * or its download failed, or the export refused; 2 a usage error, no way to
+ * run Grype here and no download for this machine, `--docker` with no
+ * Docker, `--docker` or `--download-grype` with Grype installed, or no
+ * database in the comparison's form (it never downloads one); 3 ask the
+ * person first: Docker (then `--docker`), Grype's download (then
+ * `--download-grype`), or no database yet (then `--download`). `--status` exits 0, or 2 on a usage error.
  */
 
 import { spawnSync } from "node:child_process";
@@ -68,18 +81,18 @@ import { FOLDER, SKILL_NAME, folderInside, takeLockIn, writeInside } from "./fil
 import { ownFolder } from "./export.mjs";
 import { findToken } from "./token.mjs";
 import { reportHtml } from "./grype-report.mjs";
-import { skillCache } from "./syft.mjs";
+import { downloadProgram, downloadSize, keptProgram, readyCopy, shownPath, skillCache, toolPin } from "./download.mjs";
 import { targetArgs } from "./cli.mjs";
 
 const USAGE = [
   "Usage: node scripts/grype.mjs <repository> --target <name> --status [--json]",
-  "       node scripts/grype.mjs <repository> --target <name> [--names keep|neutral] [--download] [--docker] [--json]",
+  "       node scripts/grype.mjs <repository> --target <name> [--names keep|neutral] [--download] [--docker | --download-grype] [--json]",
   "       node scripts/grype.mjs --file <inventory.cdx.json> --out <folder> [--json]",
 ].join("\n");
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROUTES = JSON.parse(readFileSync(path.join(HERE, "..", "routes.json"), "utf8"));
 const CONFIG = path.join(HERE, "..", "assets", "grype-config.yaml");
-const INSTALL = "Install Grype: on a Mac, brew install grype; on Linux, see https://github.com/anchore/grype#installation. The skill installs nothing.";
+const INSTALL = "Install Grype: on a Mac, brew install grype; on Linux and Windows, see https://github.com/anchore/grype#installation. The skill installs nothing.";
 /** A large image's match can take minutes; the first run also downloads the database. */
 const TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -213,12 +226,6 @@ export function sharedDatabaseFolder(env = process.env, platform = process.platf
   return path.join(skillCache(env, platform, home), "grype-db");
 }
 
-/** The folder as the person reads it: their home as `~`, so no user name is printed, and any value the privacy check flags hidden (Codex, shared database round 2). */
-const shownFolder = (folder) => {
-  const home = homedir();
-  return redacted(folder.startsWith(`${home}${path.sep}`) ? `~${folder.slice(home.length)}` : folder);
-};
-
 /**
  * Made for a run, after the person's yes. The cache folder is the person's
  * own, as they set it up: a link there is their choice (another disk), and
@@ -236,13 +243,13 @@ function prepareDatabase(folder) {
     try {
       mkdirSync(current, options);
     } catch (error) {
-      if (error?.code !== "EEXIST") fail(`${plain(shownFolder(current))} could not be made (${plain(String(error?.code ?? "an error"))}): Grype's database needs it.`);
+      if (error?.code !== "EEXIST") fail(`${plain(shownPath(current))} could not be made (${plain(String(error?.code ?? "an error"))}): Grype's database needs it.`);
     }
   };
   made(cache, { recursive: true });
   for (const current of [path.dirname(folder), folder]) {
     made(current, { mode: 0o700 });
-    if (!ownFolderHere(current)) fail(`${plain(shownFolder(current))} is a link or not a folder: Grype's database is not mounted from it.`);
+    if (!ownFolderHere(current)) fail(`${plain(shownPath(current))} is a link or not a folder: Grype's database is not mounted from it.`);
   }
 }
 
@@ -271,17 +278,44 @@ export function containerDatabase(folder) {
 }
 
 /**
- * The note `--status` gives for choice 2 of question 11, or null when Grype
- * is ready. `version` is the installed Grype's or null, `older` whether it
- * is older than the tested one, `docker` whether Docker answers, `database`
- * whether the database Grype would use is there.
+ * Which Grype runs here, from what is found. `way`: `installed`,
+ * `downloaded` (the skill's own copy, at `program`), `docker`, or null;
+ * with null, `offer` is `download` when this machine has a pinned file.
+ * `installed` stays the installed version, too old or not, to be said.
+ * @param {{ installed: string | null, docker: "running" | "stopped" | "absent", program: string | null, pin: { archive_size: number, program_size: number } | null, tested?: string }} found
  */
-export function choiceNote({ version, older = false, docker, database }) {
-  if (version !== null && older) return `Grype ${version} is older than the tested ${ROUTES.grype_tested}: it must be updated first (the skill installs nothing).`;
-  if (version !== null) return database ? null : `The first time, Grype downloads its vulnerability database: ${DATABASE_SIZE}.`;
-  if (!docker) return "Grype is not installed here, and Docker does not answer: choice 2 needs Grype installed first (the skill installs nothing).";
-  const image = `Grype is not installed here: it would run from its publisher's image in Docker (${IMAGE_SIZE}), after a yes`;
-  return database ? `${image}.` : `${image}, and download its vulnerability database once for every repository on this machine: ${DATABASE_SIZE}.`;
+export function chooseGrype({ installed, docker, program, pin, tested = ROUTES.grype_tested }) {
+  const order = installed === null ? null : compareVersions(installed, tested);
+  const here = { installed, docker, program: null, offer: null, size: pin ? downloadSize(pin) : null };
+  if (order !== null && order >= 0) return { ...here, way: "installed", newer: order === 1 };
+  if (program) return { ...here, way: "downloaded", program };
+  if (docker === "running") return { ...here, way: "docker" };
+  return { ...here, way: null, offer: pin ? "download" : null };
+}
+
+/** What is on this machine in place of a Grype that can run. */
+const noGrype = ({ installed }) => (installed === null ? "Grype is not installed here" : `Grype ${installed} here is older than the tested ${ROUTES.grype_tested}, so it is not used`);
+const STOPPED = "Docker is here but does not answer";
+
+/**
+ * The note `--status` gives for choice 2 of question 11, or null when Grype
+ * is ready. `choice` is `chooseGrype`'s; `database` whether the database it
+ * would use is there.
+ */
+export function choiceNote(choice, database) {
+  const once = `download its vulnerability database once for every repository on this machine: ${DATABASE_SIZE}`;
+  if (choice.way === "installed") return database ? null : `The first time, Grype downloads its vulnerability database: ${DATABASE_SIZE}.`;
+  if (choice.way === "downloaded") return database ? null : `Grype would ${once}.`;
+  if (choice.way === "docker") {
+    const image = `${noGrype(choice)}: it would run from its publisher's image in Docker (${IMAGE_SIZE}), after a yes`;
+    return database ? `${image}.` : `${image}, and ${once}.`;
+  }
+  const start = choice.docker === "stopped" ? ` ${STOPPED}: with Docker started, Grype can run there instead.` : "";
+  if (choice.offer === "download") {
+    const program = `${noGrype(choice)}: the skill would download it (${choice.size}), after a yes; nothing is installed`;
+    return `${program}${database ? "." : `. It would also ${once}.`}${start}`;
+  }
+  return `${noGrype(choice)}, and the skill has no download for this machine: choice 2 needs Docker running, or Grype installed first.`;
 }
 
 /** The installed Grype's version, or null when none answers. */
@@ -291,10 +325,11 @@ export function grypeVersion() {
   return result.stdout.match(/^Version:\s*v?(\S+)/m)?.[1] ?? null;
 }
 
-/** Whether a Docker engine answers here. */
-export function dockerPresent() {
+/** Docker here: `running` when its engine answers, `stopped` when only its command is here, else `absent`. */
+export function dockerState() {
   const result = spawnSync("docker", ["version", "--format", "{{.Server.Version}}"], { encoding: "utf8", timeout: 60_000 });
-  return !result.error && result.status === 0;
+  if (result.error?.code === "ENOENT") return "absent";
+  return !result.error && result.status === 0 ? "running" : "stopped";
 }
 
 /** This process's environment without any `GRYPE_*` setting of the person's, and with Grype's update check off. */
@@ -306,8 +341,8 @@ function cleanEnv() {
 /** Grype's own arguments for one part. Not `-q`: it hides Grype's error too. */
 const grypeArgs = (sbom, distro) => [`sbom:${sbom}`, ...(distro ? ["--distro", distro] : []), "-o", "json"];
 
-/** The local run of one part: Grype reads only the empty configuration. */
-export const localCommand = (file, distro) => ({ command: "grype", args: [...grypeArgs(file, distro), "-c", CONFIG] });
+/** The local run of one part, by the installed Grype or the downloaded one: Grype reads only the empty configuration. */
+export const localCommand = (file, distro, program = "grype") => ({ command: program, args: [...grypeArgs(file, distro), "-c", CONFIG] });
 
 /**
  * The container run of one part (design §5a.2): the image by its index
@@ -428,7 +463,7 @@ export function pageOf({ instance, grype, database, ranAt, results, findings, of
 }
 
 function parseArgs(argv) {
-  const out = { json: false, docker: false, download: false, status: false, names: null, instance: null, file: null, out: null, positional: [] };
+  const out = { json: false, docker: false, download: false, downloadGrype: false, status: false, names: null, instance: null, file: null, out: null, positional: [] };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const value = () => {
@@ -440,6 +475,7 @@ function parseArgs(argv) {
     if (arg === "--json") out.json = true;
     else if (arg === "--docker") out.docker = true;
     else if (arg === "--download") out.download = true;
+    else if (arg === "--download-grype") out.downloadGrype = true;
     else if (arg === "--status") out.status = true;
     else if (arg === "--names") out.names = value();
     else if (arg === "--instance") out.instance = value();
@@ -449,9 +485,11 @@ function parseArgs(argv) {
     else out.positional.push(arg);
   }
   if (out.names !== null && !["keep", "neutral"].includes(out.names)) fail(USAGE);
-  const repositoryForm = out.positional.length === 1 && out.instance && !out.file && !out.out && !(out.status && (out.docker || out.download || out.names !== null));
+  // Two ways to run it: one yes is for one of them.
+  if (out.docker && out.downloadGrype) fail(USAGE);
+  const repositoryForm = out.positional.length === 1 && out.instance && !out.file && !out.out && !(out.status && (out.docker || out.download || out.downloadGrype || out.names !== null));
   // The comparison's form: Grype installed, names kept, nothing offered or asked.
-  const fileForm = out.positional.length === 0 && out.file && out.out && !out.instance && !out.docker && !out.download && !out.status && out.names === null;
+  const fileForm = out.positional.length === 0 && out.file && out.out && !out.instance && !out.docker && !out.download && !out.downloadGrype && !out.status && out.names === null;
   if (!repositoryForm && !fileForm) fail(USAGE);
   return out;
 }
@@ -464,20 +502,20 @@ function say(json, out, lines) {
 async function main(argv) {
   const args = parseArgs(argv);
 
-  // Which Grype: the installed one first; the container only when none is installed (design decision 18).
-  const version = grypeVersion();
-  const order = version === null ? null : compareVersions(version, ROUTES.grype_tested);
-  const docker = version === null && !args.file && dockerPresent();
+  // Which Grype. The comparison's form takes the installed one only.
+  const pin = toolPin(ROUTES, "grype");
+  const kept = keptProgram("grype", ROUTES.grype_tested);
+  let choice = chooseGrype({ installed: grypeVersion(), docker: args.file ? "absent" : dockerState(), program: args.file ? null : readyCopy(kept, pin), pin: args.file ? null : pin });
+  const shared = sharedDatabaseFolder();
 
   // Before question 11: what choice 2 needs here, so the person decides knowing the download. Nothing runs or is written.
   if (args.status) {
     const { loadInstance } = await import("./session.mjs");
     const root = path.resolve(args.positional[0]);
     loadInstance(root, args.instance);
-    const older = version !== null && (order === null || order < 0);
-    const database = version !== null ? !older && localDatabase() : containerDatabase(sharedDatabaseFolder());
-    const note = choiceNote({ version, older, docker, database });
-    say(args.json, { grype: version, tested: ROUTES.grype_tested, docker, database, note }, [note === null ? "Grype is ready here, with its database: choice 2 needs no note." : `For choice 2: ${note}`]);
+    const database = choice.way === "installed" ? localDatabase() : containerDatabase(shared);
+    const note = choiceNote(choice, database);
+    say(args.json, { grype: choice.installed, tested: ROUTES.grype_tested, way: choice.way, docker: choice.docker, offer: choice.offer, database, note }, [note === null ? "Grype is ready here, with its database: choice 2 needs no note." : `For choice 2: ${note}`]);
     return;
   }
 
@@ -497,13 +535,50 @@ async function main(argv) {
     if (last) clearGrype(last);
   }
 
-  if (version !== null && args.docker) fail("Grype is installed here: run without --docker. The container is only for a machine without Grype.");
-  if (version !== null && (order === null || order < 0)) fail(`Grype ${plain(version)} is older than the tested ${ROUTES.grype_tested}. ${INSTALL}`);
+  if (choice.way === "installed" && (args.docker || args.downloadGrype)) fail(`Grype is installed here: run without ${args.docker ? "--docker" : "--download-grype"}. ${args.docker ? "The container" : "The download"} is only for a machine without a Grype that can run.`);
+  if (args.docker) {
+    if (choice.docker !== "running") fail(`${choice.docker === "stopped" ? `${STOPPED}: start it, and run again` : "Docker is not here: run without --docker to see what can run Grype"}.`);
+    // The yes was for the container: it runs there even when a kept copy is here too, never in its place on this machine.
+    choice = { ...choice, way: "docker", program: null };
+  }
+  if (args.downloadGrype && choice.way !== "downloaded") {
+    if (!pin) fail(`The skill has no download of Grype for this machine. ${INSTALL}`);
+    const done = await downloadProgram({ tool: "grype", label: "Grype", install: "install Grype, or start Docker", pin, program: kept, release: ROUTES.grype_download.release });
+    const program = done.ok ? readyCopy(kept, pin) : null;
+    if (program === null) {
+      const why = done.why ?? "the kept copy is not the pinned one";
+      say(args.json, { ran: false, downloaded: false, why }, [`Grype was not downloaded: ${why}.`]);
+      process.exitCode = 1;
+      return;
+    }
+    choice = { ...choice, way: "downloaded", program };
+  }
+  if (choice.way === null) {
+    if (choice.offer !== "download") fail(`${plain(noGrype(choice))}${choice.docker === "stopped" ? `, and ${STOPPED}: start it, or install Grype` : args.file ? "" : ", and neither is Docker"}. ${INSTALL}`);
+    const database = containerDatabase(shared);
+    say(args.json, { ran: false, ask: "download-grype", size: choice.size, database: database ? null : DATABASE_SIZE, docker: choice.docker }, [
+      `${noGrype(choice)}${choice.docker === "stopped" ? `. ${STOPPED}: start it, and run this again to use Grype there. Or the` : ", and neither is Docker. The"} skill can`,
+      `download Grype ${ROUTES.grype_tested} from its publisher's release (${choice.size}), checked against the SHA-256`,
+      `the skill pins, into ${shownPath(path.dirname(kept))}.`,
+      database
+        ? `Grype's vulnerability database is already in ${shownPath(shared)}; a newer one is downloaded when it is out.`
+        : `Grype then downloads its vulnerability database into ${shownPath(shared)}: ${DATABASE_SIZE}. It stays there for every repository on this machine.`,
+      "Grype runs as your own user, on this machine, and sends nothing of yours. Nothing is installed: delete the two folders to remove it.",
+      "",
+      "Ask the person. On their yes, run: node scripts/grype.mjs <repository> --target <name> --download-grype",
+    ]);
+    process.exitCode = 3;
+    return;
+  }
+  const { way } = choice;
+  const docker = way === "docker";
+  // The version that runs; null for the container, which is named by its image.
+  const version = way === "installed" ? choice.installed : way === "downloaded" ? ROUTES.grype_tested : null;
   // The comparison's form never downloads the database: its script runs `grype db update` first, with the same settings.
-  if (version !== null && args.file && !localDatabase()) fail("Grype has no vulnerability database here. The comparison's script downloads it first (grype-compare.sh).");
-  if (version !== null && !args.file && !args.download && !localDatabase()) {
+  if (args.file && !localDatabase()) fail("Grype has no vulnerability database here. The comparison's script downloads it first (grype-compare.sh).");
+  if (!docker && !args.file && !args.download && !args.downloadGrype && !(way === "installed" ? localDatabase() : containerDatabase(shared))) {
     say(args.json, { ran: false, ask: "download", size: DATABASE_SIZE }, [
-      `Grype has no vulnerability database here yet. The first run downloads it into Grype's own cache: ${DATABASE_SIZE}.`,
+      `Grype has no vulnerability database here yet. The first run downloads it into ${way === "installed" ? "Grype's own cache" : shownPath(shared)}: ${DATABASE_SIZE}.`,
       "Later runs download a newer one when it is out.",
       "",
       "Ask the person. On their yes, run: node scripts/grype.mjs <repository> --target <name> --download",
@@ -511,8 +586,7 @@ async function main(argv) {
     process.exitCode = 3;
     return;
   }
-  if (version === null && !docker) fail(`Grype is not installed here${args.file ? "" : ", and Docker does not answer"}. ${INSTALL}`);
-  const notes = order === 1 ? [`Grype ${version} is newer than the tested ${ROUTES.grype_tested}: it runs, and its output may differ.`] : [];
+  const notes = choice.newer ? [`Grype ${version} is newer than the tested ${ROUTES.grype_tested}: it runs, and its output may differ.`] : [];
 
   // The standard copy first: Grype reads its files.
   let exportFolder;
@@ -545,20 +619,21 @@ async function main(argv) {
     return;
   }
   const units = index.units;
-  const database = docker ? sharedDatabaseFolder() : null;
+  // The container and the downloaded Grype share one database; an installed Grype keeps its own.
+  const database = way === "installed" ? null : shared;
   const commands = units.filter((unit) => unit.file).map((unit) => {
     const file = path.join(exportFolder, unit.file);
-    return { unit, command: docker ? dockerCommand(file, unit.distro, database) : localCommand(file, unit.distro) };
+    return { unit, command: docker ? dockerCommand(file, unit.distro, database) : localCommand(file, unit.distro, choice.program ?? undefined) };
   });
 
   if (docker && !args.docker) {
     const lines = [
-      "Grype is not installed here, but Docker is. The skill can run Grype once from its publisher's image,",
+      `${noGrype(choice)}, but Docker is. The skill can run Grype once from its publisher's image,`,
       `named by digest: ${ROUTES.grype_image}`,
       `Docker downloads the image (${IMAGE_SIZE}).`,
       containerDatabase(database)
-        ? `Grype's vulnerability database is already in ${shownFolder(database)}, shared by every repository here; a newer one is downloaded when it is out.`
-        : `Grype downloads its vulnerability database into ${shownFolder(database)}: ${DATABASE_SIZE}. It stays there for the next run, shared by every repository on this machine.`,
+        ? `Grype's vulnerability database is already in ${shownPath(database)}, shared by every repository here; a newer one is downloaded when it is out.`
+        : `Grype downloads its vulnerability database into ${shownPath(database)}: ${DATABASE_SIZE}. It stays there for the next run, shared by every repository on this machine.`,
       "Each run gets one part's file, read-only, and that database folder. It gets no Docker socket, no repository and",
       "no credential, and runs as your own user. Nothing is installed; Docker keeps the image until you remove it",
       // Pulled by digest, the image has no tag: it is removed by its digest.
@@ -576,16 +651,16 @@ async function main(argv) {
   const results = [];
   const findings = [];
   let databaseBuilt = null;
-  if (docker) {
+  if (database !== null) {
     prepareDatabase(database);
-    // One Docker run at a time on the shared database: Grype replaces its schema folder on an update, under another run's scan (Codex, shared database round 3).
+    // One run at a time on the shared database: Grype replaces its schema folder on an update, under another run's scan (Codex, shared database round 3).
     // The lock is inside the database folder, the one place the skill writes outside the repository (round 4); Grype replaces only `<schema>/` in it.
     // A folder that cannot be written is said by its shown path, never Node's message with the full one (round 5).
     const lock = (options) => {
       try {
         return takeLockIn(database, "grype-db", options);
       } catch (error) {
-        return fail(`${plain(shownFolder(database))} cannot be written (${plain(String(error?.code ?? "an error"))}): Grype's database needs it.`);
+        return fail(`${plain(shownPath(database))} cannot be written (${plain(String(error?.code ?? "an error"))}): Grype's database needs it.`);
       }
     };
     if (lock({}) === null) {
@@ -593,13 +668,19 @@ async function main(argv) {
       if (lock({ waitMs: 30 * 60_000 }) === null) fail("Another run still holds Grype's shared database after 30 minutes. Run again when it ends.");
     }
   }
-  const env = docker ? process.env : cleanEnv();
+  // The downloaded Grype gets the container's settings: the shared database, also as its temporary folder.
+  const env = docker ? process.env : { ...cleanEnv(), ...(way === "downloaded" ? { GRYPE_DB_CACHE_DIR: database, TMPDIR: database } : {}) };
   for (const unit of units) {
     if (!unit.file) {
       results.push({ name: unit.name, skipped: unit.reason ?? "no file" });
       continue;
     }
     const { command } = commands.find((entry) => entry.unit === unit);
+    // Hashed again before each part, as the downloaded Syft is before each scan.
+    if (way === "downloaded" && readyCopy(kept, pin) !== command.command) {
+      results.push({ name: unit.name, failed: "the downloaded Grype changed since it was checked, so it was not run" });
+      continue;
+    }
     const out = path.join(outFolder, `${path.basename(unit.file, ".cdx.json")}.grype.json`);
     const ran = runTo(command, out, env);
     if (!ran.ok) {
@@ -668,8 +749,9 @@ async function main(argv) {
     const shownPage = path.relative(root, path.join(outFolder, "report.html"));
     lines.splice(lines.indexOf("") + 1, 0, `The report, every finding with filters: ${plain(shownPage)}. Open it in a browser; it stays on this machine.`, "");
   }
-  if (version === null) {
-    lines.push("", `The database stays in ${shownFolder(database)} for the next run, shared by every repository on this machine. Delete the folder to remove it.`);
+  if (database !== null) {
+    if (way === "downloaded") lines.push("", `Grype ${version}, downloaded by the skill, is in ${shownPath(path.dirname(kept))}. Delete the folder to remove it.`);
+    lines.push("", `The database stays in ${shownPath(database)} for the next run, shared by every repository on this machine. Delete the folder to remove it.`);
     // Before 2026-12-10 each repository kept its own copy.
     if (containerDatabase(path.join(root ?? "", FOLDER, "grype-db"))) lines.push(`An older copy, from before the database was shared, is in ${FOLDER}/grype-db/: delete that folder to free about 3.5 GB.`);
   }

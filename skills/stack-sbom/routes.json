@@ -338,7 +338,7 @@
     }
   },
   "syft_download": {
-    "about": "The Syft the skill downloads, with the person's yes, when none is installed at the tested version (scripts/syft.mjs). Written by scripts/stack-sbom/syft-pins.mjs from the release's checksum file: never edit by hand.",
+    "about": "The Syft the skill downloads, with the person's yes, when none is installed at the tested version (scripts/syft.mjs). Written by scripts/stack-sbom/tool-pins.mjs from the release's checksum file: never edit by hand.",
     "version": "1.55.0",
     "release": "https://github.com/anchore/syft/releases/download/v1.55.0/",
     "files": {
@@ -369,6 +369,41 @@
         "archive_size": 31198534,
         "program_sha256": "64c9631c3560336c55c549df0de08cd577d02399c9de807ac390960a4ed5c351",
         "program_size": 92582050
+      }
+    }
+  },
+  "grype_download": {
+    "about": "The Grype the skill downloads, with the person's yes, when none is installed at the tested version (scripts/grype.mjs). Written by scripts/stack-sbom/tool-pins.mjs from the release's checksum file: never edit by hand.",
+    "version": "0.121.3",
+    "release": "https://github.com/anchore/grype/releases/download/v0.121.3/",
+    "files": {
+      "darwin-arm64": {
+        "archive": "grype_0.121.3_darwin_arm64.tar.gz",
+        "archive_sha256": "54336f2cd8cdee8b3d8ea83462561ff7fa9293498054c7c53a193db44bfea4c8",
+        "archive_size": 29409096,
+        "program_sha256": "13904166719c73277fe6b1ebc2636063627b802302787f5831ad4a545a9b93ab",
+        "program_size": 87411532
+      },
+      "darwin-x64": {
+        "archive": "grype_0.121.3_darwin_amd64.tar.gz",
+        "archive_sha256": "65bfb1b3b30d32e9dab156a60003c7146e619f649992be227bf09c9ccbf44f7e",
+        "archive_size": 32190865,
+        "program_sha256": "adf8a820354af9b57531509d6350cade122e7cb4ae944177b24347970a94e188",
+        "program_size": 93645002
+      },
+      "linux-arm64": {
+        "archive": "grype_0.121.3_linux_arm64.tar.gz",
+        "archive_sha256": "b7815598d48da78bfd16f5b98ef28e1bb09c03d34fc8c3e350f99b6ccb3c7cba",
+        "archive_size": 29732927,
+        "program_sha256": "9d7014d4d96f5d91a8bf0cbc439fcc34750a06a079e30df7c684dc3f7d89d431",
+        "program_size": 88015008
+      },
+      "linux-x64": {
+        "archive": "grype_0.121.3_linux_amd64.tar.gz",
+        "archive_sha256": "e9da18cc1429e786722e32161288103600efffd8e483c90761f90485bd1bec85",
+        "archive_size": 32643999,
+        "program_sha256": "30f8f7de5dda71952a20d4955034d30a081a5d10e6bd00d67ce78b56fd0251dc",
+        "program_size": 95273120
       }
     }
   }

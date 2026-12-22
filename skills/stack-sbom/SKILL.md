@@ -40,14 +40,16 @@ folder, with Node.js 24 or later. Give each script the paths it needs:
 Follow these rules for the whole run.
 
 1. Read only. Do not change, move or delete the person's files. Write only
-   inside `<repository>/.stack-sbom/`; the two exceptions are in
+   inside `<repository>/.stack-sbom/`; the exceptions are in
    `stack-sbom/` in the user's cache folder, kept once for every
-   repository: Grype's database for Docker (`grype-db/`), and Syft, when
-   none is installed, downloaded after the person's yes (`syft/`). Install
+   repository: Syft (`syft/`) and Grype (`grype/`), each downloaded after
+   the person's yes when it is needed and none is installed, and Grype's
+   database (`grype-db/`). Install
    nothing. The downloads are Syft's read of each image, inside
    `scripts/collect.mjs`; Syft itself after the person's yes, inside
    `scripts/syft.mjs`; and, when the person picks Grype, Grype's database
-   and, after their yes, Grype's pinned image, inside `scripts/grype.mjs`;
+   and, after their yes, Grype's pinned image or Grype itself, inside
+   `scripts/grype.mjs`;
    and a release file, after the person's yes for its address, inside
    `scripts/release-artifact.mjs`.
    Never run an AWS command yourself: the scripts run the approved calls.
@@ -534,8 +536,12 @@ Use this when the person asks for an SBOM of their deployed stack.
       "details". Name every part Grype failed
       on or skipped, and say the total covers only the parts it read. Do not open its findings files unless the
       person asks: they say what is vulnerable. Exit 3: it asks before a
-      download, or before Docker when Grype is not installed. Show what it
-      prints and ask; only on a yes, run it again with the flag it names.
+      download, or before Docker. The script chooses the way: an installed
+      Grype, else the copy the skill downloaded before, else Docker when it
+      runs, else the offer of the download. Show what
+      it prints and ask; only on a yes, run it again with the flag it
+      names. When it says Docker is here but does not answer, offer both:
+      the person starts Docker and you run it again, or the download.
       Exit 2 with install lines: show them; install nothing.
     - Choice 3, the files: run `node scripts/export.mjs <repository>
       --target <name>`. Show the folder, each part's package count, the

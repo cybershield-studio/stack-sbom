@@ -18,8 +18,9 @@ Pick one when it asks:
   [Grype](https://github.com/anchore/grype), an open-source vulnerability
   scanner, and opens a report in your browser: what is vulnerable, how
   severe it is and which version fixes it. There are no Grype commands to
-  learn, and your package list stays on your machine. If you have Docker,
-  you don't need to install Grype.
+  learn, and your package list stays on your machine. You
+  don't need to install Grype: the skill runs it in Docker, or offers to
+  download it.
 - **With [AppSec Watch](https://cybershieldstudio.com/appsec).** Upload the
   file, and it is checked against new advisories every day, not just once.
 
@@ -59,9 +60,10 @@ plugin on the Installed tab. Auto-update is off unless you turn it on.
 - [Syft](https://github.com/anchore/syft) 1.55.0 or later, to read
   container images. If you don't have it, the skill offers to download it.
 - SSH access, only if you want an SBOM of a server or its containers
-- Docker or [Grype](https://github.com/anchore/grype) 0.121.3 or later, only
-  for the vulnerability check on your machine. The first check downloads
-  about 220 MB and uses 3.5 GB of disk, and the skill asks you first.
+- 3.5 GB of disk, only for the vulnerability check on your machine. The first
+  check downloads up to about 310 MB, and the skill asks you first. On
+  Windows you also need Docker or [Grype](https://github.com/anchore/grype)
+  0.121.3 or later.
 - An AppSec Watch account and token, only if you upload
 
 ## Changes

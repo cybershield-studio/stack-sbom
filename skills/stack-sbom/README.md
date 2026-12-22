@@ -119,12 +119,15 @@ upload. It does download:
 - Syft, if you don't have it and say yes: about 30 MB, checked against a
   pinned SHA-256
 - Grype's vulnerability database, if you pick Grype: about 220 MB, and 3.5 GB
-  on disk. With no Grype installed, it can run Grype from its Docker image
-  (about 90 MB) after you say yes
+  on disk
+- Grype, if you don't have it and say yes: its Docker image (about 90 MB) if
+  Docker is running, or else the program itself (about 30 MB), checked
+  against a pinned SHA-256
 - a release file, if you give an address and say yes
 
-Syft and Grype's Docker database go in `stack-sbom/` in your cache folder
-(`~/Library/Caches` on a Mac, `~/.cache` on Linux). Everything else it writes
+The downloaded programs and the database go in `stack-sbom/` in your cache
+folder (`~/Library/Caches` on a Mac, `~/.cache` on Linux). Docker keeps the
+Grype image itself. Everything else it writes
 stays in `.stack-sbom/` in your repo.
 
 ## Upload to AppSec Watch
@@ -161,10 +164,11 @@ The report lists each vulnerable package, how severe the vulnerability is and
 which version fixes it. You can filter it to the ones known to be exploited.
 Your package list and the report stay on your machine.
 
-You need Docker or Grype. With Docker, the skill runs Grype from its
-publisher's image, so there is nothing to install. With neither, it tells you
-how to install Grype, but doesn't install it for you. The first check
-downloads the vulnerability database, after you say yes.
+You don't need to install Grype. If you don't have it, the skill runs it in
+Docker. If Docker isn't running either, it offers to download Grype to your
+cache folder. It asks before each of these, and the first check also downloads
+the vulnerability database. On Windows there is no Grype download, so you need
+Docker or Grype there.
 
 A Grype check covers what is known today. Run it again to catch new
 advisories, or use AppSec Watch, which checks every day.
@@ -219,8 +223,9 @@ on your machine and sends nothing.
 - SSH access, for a server or its containers
 - The AWS CLI, for ECS
 - Optional: Docker with buildx, for the base image facts
-- Docker, or [Grype](https://github.com/anchore/grype) 0.121.3 or later, for
-  the vulnerability check on your machine
+- Room for 3.5 GB on disk, for the vulnerability check on your machine. On
+  Windows, also Docker or [Grype](https://github.com/anchore/grype) 0.121.3 or
+  later.
 
 ## Install
 
@@ -293,16 +298,16 @@ is missing, such as an approval or a current file.
 | `build.mjs` | Written | Nothing was collected, so no file |
 | `check.mjs` | Accepted | Refused |
 | `privacy.mjs` | Nothing found | Something found |
-| `grype.mjs` | Every part scanned | A part failed, or the standard copy was refused |
+| `grype.mjs` | Every part scanned, or `--status` | A part failed, Grype's download failed, or the standard copy was refused |
 | `export.mjs` | Written | Refused, nothing written |
 | `upload.mjs` | Accepted | Not sent, or refused |
 | `repeat.mjs` | Everything done | A step stopped, or a part was not collected |
 
 Two special cases:
 
-- `grype.mjs` exits 3 when it needs your yes first: `--download` for the
-  database, `--docker` to run Grype from its image. It exits 2 when there is
-  neither Grype nor Docker.
+- `grype.mjs` exits 3 when it needs your yes first: `--docker` to run Grype
+  from its image, `--download-grype` to download Grype and its database, or
+  `--download` for the database alone.
 - `collect.mjs` exits 2 while a container of an ECS task is in no saved
   answer, or a host's containers couldn't be listed. To go on without one,
   add `--not-covered <name>`, with the name the probe printed. A running

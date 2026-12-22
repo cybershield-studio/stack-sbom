@@ -11,6 +11,30 @@ them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
 
+## Release 20 (2026-12-22)
+
+### Added
+
+- The vulnerability check on your machine no longer needs Docker or an
+  installed Grype. With neither, the skill offers to download Grype (about
+  30 MB) from its publisher's release to your cache folder, checked against
+  a pinned SHA-256, as it does for Syft. macOS and Linux; on Windows, use
+  Docker or install Grype.
+
+### Changed
+
+- An installed Grype that is too old no longer stops the check: it is left
+  as it is, and the skill offers Docker or the download.
+- When Docker is installed but not running, the skill says so, and offers
+  to use it once started, or to download Grype.
+
+### Fixed
+
+- On Linux, a Syft downloaded by the root user was refused by the skill's
+  own check, so the containers were not collected. Download it again.
+- A download that cannot be written, for example on a full disk, is said in
+  one line, not as a crash.
+
 ## Release 19 (2026-12-22)
 
 ### Changed
