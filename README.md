@@ -11,9 +11,19 @@ are read-only. If it can't see something, the SBOM says so.
 Haven't deployed yet? It can also make an SBOM of a release archive or a
 repo's lockfiles.
 
-You get a standard CycloneDX file that works with any tool that reads
-CycloneDX. Upload it to [AppSec Watch](https://cybershieldstudio.com/appsec)
-if you want it checked against new advisories every day.
+Then it can tell you which of those packages have known vulnerabilities.
+Pick one when it asks:
+
+- **On your machine, with Grype.** This is built in. The skill runs
+  [Grype](https://github.com/anchore/grype), an open-source vulnerability
+  scanner, and opens a report in your browser: what is vulnerable, how
+  severe it is and which version fixes it. There are no Grype commands to
+  learn, and your package list stays on your machine. If you have Docker,
+  you don't need to install Grype.
+- **With [AppSec Watch](https://cybershieldstudio.com/appsec).** Upload the
+  file, and it is checked against new advisories every day, not just once.
+
+Or just keep the file. It is standard CycloneDX, so other tools can read it.
 
 [Its README](skills/stack-sbom/README.md) says what it runs, and how to print the
 full command list.
@@ -49,6 +59,9 @@ plugin on the Installed tab. Auto-update is off unless you turn it on.
 - [Syft](https://github.com/anchore/syft) 1.55.0 or later, to read
   container images. If you don't have it, the skill offers to download it.
 - SSH access, only if you want an SBOM of a server or its containers
+- Docker or [Grype](https://github.com/anchore/grype) 0.121.3 or later, only
+  for the vulnerability check on your machine. The first check downloads
+  about 220 MB and uses 3.5 GB of disk, and the skill asks you first.
 - An AppSec Watch account and token, only if you upload
 
 ## Changes

@@ -11,6 +11,15 @@ them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
 
+## Release 19 (2026-12-22)
+
+### Changed
+
+- Both READMEs, and the plugin's description, say that the skill can check
+  the file for known vulnerabilities on your machine: it runs Grype for you
+  and opens a report. They also say what that needs. The skill itself is
+  unchanged.
+
 ## Release 18 (2026-12-22)
 
 ### Changed

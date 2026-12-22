@@ -1,6 +1,6 @@
 {
   "name": "stack-sbom",
-  "description": "Make an SBOM of the stack you deploy (its host, its containers and its application), or of a release or a repository before you deploy it; check it, and upload it to AppSec Watch if you want.",
+  "description": "Make an SBOM of the stack you deploy (its host, its containers and its application), or of a release or a repository before you deploy it; then check it for known vulnerabilities, on your machine with Grype or with AppSec Watch.",
   "author": {
     "name": "CyberShield Studio",
     "url": "https://cybershieldstudio.com"

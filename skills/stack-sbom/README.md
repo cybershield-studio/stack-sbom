@@ -1,8 +1,9 @@
 # stack-sbom
 
 An agent skill that makes a CycloneDX SBOM (software bill of materials) of
-what you actually run: the server, its containers and your app. It can also
-check an SBOM you already have.
+what you actually run: the server, its containers and your app. Then it can
+check that file for known vulnerabilities, on your machine with Grype or with
+AppSec Watch. It can also check an SBOM you already have.
 
 You talk to your coding agent, and the agent runs the scripts in this
 folder. Try one of these:
@@ -28,9 +29,10 @@ To install it, see [Install](#install).
 5. **It checks the file,** including for private IP addresses, internal host
    names and values that look like secrets. You see where each one is and
    what kind it is, never the value.
-6. **It asks what to do with the file.** Upload it to
-   [AppSec Watch](https://cybershieldstudio.com/appsec), scan it here with
-   Grype, or just keep it.
+6. **It asks how you want to check for vulnerabilities:** with
+   [AppSec Watch](https://cybershieldstudio.com/appsec), every day, or
+   [here with Grype](#check-for-vulnerabilities-on-your-machine), once. Or
+   just keep the file.
 
 Your answers are saved in `.stack-sbom/stack.json` in your repo, so the next
 run asks only about what changed.
@@ -148,12 +150,30 @@ at, or if a part that had packages last time has none now.
 To try it without a token, upload the file to the free check in your
 browser. It keeps nothing.
 
-## Use Grype or another tool
+## Check for vulnerabilities on your machine
 
-Grype runs on your machine and writes a report page you can open in a
-browser. For any other tool, ask for the standard copy: one plain CycloneDX
-file for each part, without our own `cybershield:*` properties or the private
-values. It is still a list of everything you run, so be careful who gets it.
+This is built in. Choose Grype when the skill asks, and it does the rest: it
+prepares the file, runs [Grype](https://github.com/anchore/grype) on each
+part, and opens a report in your browser. You don't need to know any Grype
+commands.
+
+The report lists each vulnerable package, how severe the vulnerability is and
+which version fixes it. You can filter it to the ones known to be exploited.
+Your package list and the report stay on your machine.
+
+You need Docker or Grype. With Docker, the skill runs Grype from its
+publisher's image, so there is nothing to install. With neither, it tells you
+how to install Grype, but doesn't install it for you. The first check
+downloads the vulnerability database, after you say yes.
+
+A Grype check covers what is known today. Run it again to catch new
+advisories, or use AppSec Watch, which checks every day.
+
+## Use another tool
+
+Ask for the standard copy: one plain CycloneDX file for each part, without
+our own `cybershield:*` properties or the private values. It is still a list
+of everything you run, so be careful who gets it.
 
 ## Keep it current
 
@@ -199,8 +219,8 @@ on your machine and sends nothing.
 - SSH access, for a server or its containers
 - The AWS CLI, for ECS
 - Optional: Docker with buildx, for the base image facts
-- Optional: [Grype](https://github.com/anchore/grype) 0.121.3 or later, or
-  Docker, to scan the file here
+- Docker, or [Grype](https://github.com/anchore/grype) 0.121.3 or later, for
+  the vulnerability check on your machine
 
 ## Install
 
