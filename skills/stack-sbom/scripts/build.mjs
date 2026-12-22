@@ -269,12 +269,16 @@ function containerUnit(root, unit, collected, folder, remote) {
 function lockComponents(prefix, lock, present = new Map()) {
   const refs = new Map(present);
   const components = [];
+  // Where the packages come from (unit tree plan §15.2): the lockfile's path in the repository, or its name alone
+  // when it was read on a host, whose folders are the host's own. Never an absolute path.
+  const lockfile = lockfilePath(lock.lockfile);
   for (const pair of Object.keys(lock.edges).sort()) {
     if (present.has(pair)) continue;
     const [name, version] = pairOf(pair);
     const ref = `${prefix}:lock:${pair}`;
     refs.set(pair, ref);
-    components.push({ "bom-ref": ref, type: "library", name, version, purl: npmPurl(pair), properties: [prop("source", lock.commit ? `lockfile@${lock.commit}` : "lockfile")] });
+    const properties = [prop("source", lock.commit ? `lockfile@${lock.commit}` : "lockfile"), ...(lockfile ? [prop("lockfile", lockfile)] : [])];
+    components.push({ "bom-ref": ref, type: "library", name, version, purl: npmPurl(pair), properties });
   }
   const edges = [];
   for (const [pair, children] of Object.entries(lock.edges)) {
@@ -282,6 +286,18 @@ function lockComponents(prefix, lock, present = new Map()) {
     if (refs.has(pair) && to.length > 0) edges.push({ ref: refs.get(pair), dependsOn: to });
   }
   return { components, edges, direct: lock.direct.map((pair) => refs.get(pair)).filter(Boolean) };
+}
+
+/**
+ * A saved lockfile path as the file may carry it (guide §4.1 `cybershield:lockfile`): relative, inside the
+ * repository, at most 300 characters. Anything else, or a closure saved before the path was kept, gives null.
+ */
+function lockfilePath(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 300) return null;
+  if (value !== value.trim() || /[\u0000-\u001f\u007f]/.test(value)) return null;
+  if (value.startsWith("/") || /^[A-Za-z]:/.test(value) || value.includes("\\")) return null;
+  if (value.split("/").some((part) => part === "" || part === "." || part === "..")) return null;
+  return value;
 }
 
 /** An npm component of the image that is the app's copy: one location in a node_modules tree that is no package manager's own (guide §6.7 step 3). */

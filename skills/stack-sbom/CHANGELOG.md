@@ -11,6 +11,23 @@ them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
 
+## Release 15 (2026-12-21)
+
+### Added
+
+- Each package read from a lockfile names that lockfile by its path in
+  the repository, `cybershield:lockfile`, for example
+  `apps/web/pnpm-lock.yaml`. AppSec Watch then says "From
+  apps/web/pnpm-lock.yaml" on the package's row, in place of "Location
+  not stated". A lockfile read on a host is named by its file name
+  alone. Make the file again and upload it to see the paths.
+
+### Fixed
+
+- The check for a copy made before the rename named a file that only
+  names the old working folder, `.deployed-stack-sbom/`, such as a lint
+  or ignore setting. That folder name alone no longer counts.
+
 ## Release 14 (2026-12-21)
 
 ### Changed
@@ -67,12 +84,13 @@ them under its own heading, `## Release <number> (<date>)`.
    `STACK_SBOM_APPROVED`. You can then delete the old variable,
    `DEPLOYED_STACK_SBOM_APPROVED`.
 
-If you skip step 3, the skill asks its questions again, and question 9
-asks which asset the upload goes to. Give the asset id from AppSec Watch.
-If you answer "a new asset" instead, AppSec Watch refuses an asset with the
-same label, or a file with the same deployment target name, and names the
-asset you already have. A new asset is made only when you give the
-deployment target a different name and a different label.
+If you skip step 3, the skill asks its questions again. The names it
+proposes for each deployment target can differ from the names you saved
+before, and the label it proposes comes from the name. Question 9 asks
+which asset the upload goes to: give the asset id from AppSec Watch. If you
+accept the proposed names and answer "a new asset", AppSec Watch can make a
+second asset beside the one you have. Delete the one you do not want in
+AppSec Watch.
 
 ## Release 13 (2026-12-20)
 

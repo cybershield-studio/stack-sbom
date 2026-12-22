@@ -185,6 +185,8 @@ const TEST_FILE = /\.(?:test|spec)\.[a-z]+$/;
  * never changes the file.
  */
 const OLD_NAME = "deployed-stack-sbom";
+/** The old name as the skill, never as its working folder `.deployed-stack-sbom/`, which a lint or ignore setting may name. */
+const OLD_CALL = new RegExp(`(?<![.\\w-])${OLD_NAME}(?![\\w-])`);
 const WORKFLOW_FILE = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 /** A script in any language a deploy is written in: the hook line may be in any of them. */
 const SCRIPT_FILE = /\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|rb|pl|ps1)$/;
@@ -554,7 +556,7 @@ function detect(root) {
     // any language, or a file with no extension that is named deploy or starts with `#!`, whatever its name.
     if (!IN_SKILL.test(file.path) && (WORKFLOW_FILE.test(file.path) || SCRIPT_FILE.test(file.name) || !file.name.includes("."))) {
       const text = readText(root, file);
-      if (text?.includes(OLD_NAME) && (file.name.includes(".") || DEPLOY_SCRIPT.test(file.name) || text.startsWith("#!"))) oldCopies.push(file.path);
+      if (text && OLD_CALL.test(text) && (file.name.includes(".") || DEPLOY_SCRIPT.test(file.name) || text.startsWith("#!"))) oldCopies.push(file.path);
     }
   }
 
