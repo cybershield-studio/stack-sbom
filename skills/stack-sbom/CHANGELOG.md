@@ -11,6 +11,14 @@ them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
 
+## Release 21 (2026-12-22)
+
+### Added
+
+- The file names the release of the skill that made it, in
+  `metadata.tools`, beside the Syft version. It says nothing about you or
+  your stack.
+
 ## Release 20 (2026-12-22)
 
 ### Added

@@ -37,7 +37,7 @@ import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { clipStep, originLayer, splitLayers, stepLine } from "./layers.mjs";
 import { osComponent, purlOf } from "./host-packages.mjs";
-import { FOLDER, SKILL_NAME, answersKey, declinesKey, partsKey, writeInside } from "./files.mjs";
+import { FOLDER, SKILL_NAME, skillRelease, answersKey, declinesKey, partsKey, writeInside } from "./files.mjs";
 import { privateKinds } from "./private-values.mjs";
 import { npmPurl, pairOf } from "./lockfile.mjs";
 import { checkable, toolOf } from "./reader.mjs";
@@ -564,6 +564,7 @@ function main(argv) {
   if (instance.data_kinds_in_file === true && Array.isArray(instance.data_kinds)) {
     for (const entry of instance.data_kinds) rootProperties.push(prop("data_kinds", entry.kind === "none" ? "none" : `${entry.kind}:${entry.where}`));
   }
+  const release = skillRelease();
   const document = {
     bomFormat: "CycloneDX",
     specVersion: "1.6",
@@ -572,7 +573,8 @@ function main(argv) {
     metadata: {
       // When the parts were read, not when the file was written (guide §6.6 step 7).
       timestamp: collection.at,
-      tools: { components: [{ type: "application", name: SKILL_NAME }, ...(collection.syft ? [{ type: "application", name: "syft", version: collection.syft }] : [])] },
+      // The skill's own release, so a page that reads the file can say which one made it; nothing about the person or the stack.
+      tools: { components: [{ type: "application", name: SKILL_NAME, ...(release ? { version: release } : {}) }, ...(collection.syft ? [{ type: "application", name: "syft", version: collection.syft }] : [])] },
       component: { "bom-ref": instance.bom_ref, type: "application", name: instance.address ?? instance.name, ...(rootProperties.length > 0 ? { properties: rootProperties } : {}) },
     },
     components: units,

@@ -17,6 +17,15 @@ import path from "node:path";
 /** The skill's name: its working folder in each repository and its folder in the cache are named after it. */
 export const SKILL_NAME = "stack-sbom";
 
+/** The release of this copy of the skill: its changelog's newest `## Release <number>`, or null when there is none to read. */
+export function skillRelease() {
+  try {
+    return /^## Release (\d+) \(/m.exec(readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8"))?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** The working folder in each repository: every path the scripts build into it starts here. */
 export const FOLDER = `.${SKILL_NAME}`;
 
