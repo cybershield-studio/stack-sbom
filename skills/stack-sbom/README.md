@@ -12,7 +12,86 @@ folder. Try one of these:
 - "Make an SBOM of this repo. It isn't deployed yet."
 - "Check this SBOM file: `<path>`."
 
-To install it, see [Install](#install).
+There are more under [What you can ask](#what-you-can-ask). To install it,
+see [Install](#install).
+
+![A first run: the request, Claude Code's permission prompt, the host question, the command approval, the choice of a check, and the Grype result](https://cybershieldstudio.com/appsec/stack-sbom/first-run.gif)
+
+In this run, Claude Code asks before it runs a script; that depends on your
+Claude Code settings. The skill asks which host, then asks once before it
+reads the stack. The stack here is an example shop on Docker Desktop.
+
+## Deployed stack, not source code
+
+A tool that reads your repository, such as GitHub's Dependabot, checks
+what your files declare. It alerts you to a vulnerable package in your
+manifests and lockfiles, and it can propose a newer tag for an image your
+Dockerfiles and Compose files name. It is free, and you should keep it on.
+It reads the repo. It can't see what is on the server.
+
+| | A repository check | This skill |
+|---|---|---|
+| Reads | The files in the repo | The server's package database, the images that run and the app's lockfile. [What it can read](#what-it-can-read) says how |
+| Your app's npm packages | Yes | Yes |
+| The image tag a Dockerfile or Compose file names | Yes, to propose a newer tag | No. It reads the image that runs |
+| The packages inside that image, such as the OpenSSL in `node:22` | No | Yes |
+| The server's own OS packages and kernel | No | Yes |
+| What runs now, when it isn't what the branch says | No | Yes |
+
+Most of what a server runs was never in your lockfile. A vulnerability in
+the OS or inside a base image doesn't show in a repository check. A check
+of the deployed stack finds it.
+
+## Who it is for
+
+- **A developer or a small team that deploys its own stack** and has no
+  security team to do this.
+- **Someone whose customer or auditor asked for an SBOM.** The file is
+  standard CycloneDX, and it says how each part was read.
+- **Someone who read about a new vulnerability** and has to know today
+  whether the stack has that package.
+
+## Why use it
+
+- **You approve the commands before any runs on a server.** They are
+  read-only, with no `sudo`, and nothing is installed or written there.
+- **It says what it couldn't read.** A part it had no way into is marked
+  "not collected", with the reason.
+- **It looks for private data before anything is uploaded:** private IP
+  addresses, internal host names and values that look like secrets.
+- **The vulnerability check is built in.** You don't need to know Grype.
+- **It can tell a base image's packages from your own,** for an image you
+  build. So you know whether the fix is a new base image or a change of
+  yours. See [What it can read](#what-it-can-read) for what that needs.
+- **It asks once.** Your answers are saved, and one line in your deploy
+  script keeps the file current.
+
+## What you can ask
+
+| Say this to your agent | What you get |
+|---|---|
+| **Make one** | |
+| "Make an SBOM of the deployed stack." | One file for the place you deploy to: host, containers and app |
+| "Make an SBOM of what runs in Docker Desktop on this machine." | The containers that run locally. Your Mac's own packages are left out on purpose |
+| "Make an SBOM of our ECS service." | The images its tasks run, read through your AWS profile |
+| "Make an SBOM of this repo. It isn't deployed yet." | A file from your npm or pnpm lockfiles |
+| "Make an SBOM of release v1.4.0: `<path or https address>`." | The contents of a release file. Nothing in it is run. Your checkout must be clean and at that release's tag |
+| "Now do the staging server." | A second file, for another deployment target |
+| **Check one** | |
+| "Check the SBOM you just made, here, with Grype." | A report in your browser. Nothing leaves your machine |
+| "Upload the SBOM you just made to AppSec Watch." | The file is matched again each time new advisories arrive |
+| "Check this SBOM file: `<path>`." | Whether AppSec Watch accepts it, what it holds and what will be compared |
+| "Does this file hold private data?" | Where each possible private value is, and its kind. Never the value |
+| **Keep it current** | |
+| "Keep this SBOM current after each deploy." | One line for the end of your deploy script |
+| **Look closer** | |
+| "Show the full list first." | Every command, before you approve |
+| "Details." | The full output behind a short summary |
+| "Give me the standard copy." | Plain CycloneDX files for another tool |
+| "Write a gap report." | After a run with a part it couldn't read: a short note on that part, with no names or addresses |
+
+You don't need these exact words. The agent reads your request and picks
+the route.
 
 ## What happens on a first run
 
@@ -37,10 +116,15 @@ To install it, see [Install](#install).
 Your answers are saved in `.stack-sbom/stack.json` in your repo, so the next
 run asks only about what changed.
 
-The skill calls each place you deploy to a *deployment target*: a host and
-everything on it, an app on a platform, or an Amazon ECS service. Each one
-gets its own SBOM, and becomes one asset if you upload it. After the first,
-the skill offers the others it found.
+After the first run, the skill offers the other places it found.
+
+### Words the skill uses
+
+| Word | Meaning |
+|---|---|
+| SBOM | The file that lists your packages and their versions. AppSec Watch calls it an asset inventory. The format is CycloneDX JSON |
+| Deployment target | One place you deploy to, with everything that runs there: a host and what is on it, an app on a platform, or an Amazon ECS service. Each one gets its own SBOM, and becomes one asset if you upload it |
+| Unit | One part of a deployment target: a host, a container image or an application |
 
 ## What it can read
 
@@ -48,7 +132,7 @@ the skill offers the others it found.
 |---|---|---|
 | A Linux server | The packages in its dpkg, apk or rpm database | SSH to the server |
 | Containers on a Docker host | Each running image, by digest, from its registry | Docker usable without `sudo` on that host, and a login to any private registry |
-| Containers on Amazon ECS | The image each task runs, or will start next | The AWS CLI, signed in to a profile that can read the service. Use a read-only one |
+| Containers on Amazon ECS | The image each task runs, or will start next | The AWS CLI, signed in to a profile that can read it. Use a read-only one. See [Requirements](#requirements) |
 | An app on Vercel, Netlify or a similar platform | Its npm or pnpm lockfile, at the commit that is live | That commit |
 | An app run from source on a server | Its npm or pnpm lockfile, on that server | The folder it runs from |
 | Docker Desktop, or an image built on this machine | The running containers. An image with no registry digest is saved to a file, read and removed, after you say yes | Docker |
@@ -76,10 +160,13 @@ app's lockfile.
 - A platform that runs your Dockerfile, such as Fly.io, Render or Railway
 
 For a part it can't collect, it can write a short gap report with no names
-or addresses in it. Email it to us if you want that part supported. The
+or addresses in it. Email it to support@cybershieldstudio.com if you want that part supported. The
 skill doesn't send it.
 
 ## What it runs
+
+**Your server does not change.** The commands are read-only. The skill
+doesn't use `sudo`, installs nothing there and never reads a `.env` file.
 
 Before it touches a server, the skill makes a list of the commands and asks
 you to approve it. To read the whole list, say "show the full list first",
@@ -135,6 +222,8 @@ stays in `.stack-sbom/` in your repo.
 This is optional. AppSec Watch compares the file with new advisories every
 day. The first upload creates an asset, and later ones update it.
 
+![The AppSec Watch Overview, with example data: the totals, the first remediation actions, and the assets and units](https://cybershieldstudio.com/appsec/stack-sbom/appsec-watch-overview.png)
+
 You need a token. In AppSec Watch Settings, under API access, make one that
 is "Upload only". Then store it from your own terminal, never in the chat.
 On a Mac:
@@ -150,8 +239,12 @@ works, and is used first.
 The upload stops if the file has possible private data you haven't looked
 at, or if a part that had packages last time has none now.
 
-To try it without a token, upload the file to the free check in your
-browser. It keeps nothing.
+AppSec Watch accounts are by invitation for now. Ask for one at
+[cybershieldstudio.com/appsec](https://cybershieldstudio.com/appsec).
+
+To try it without an account, upload the file to the
+[free check](https://cybershieldstudio.com/appsec/tools/sbom-check) in your
+browser. It keeps nothing. The Grype check needs no account either.
 
 ## Check for vulnerabilities on your machine
 
@@ -159,6 +252,8 @@ This is built in. Choose Grype when the skill asks, and it does the rest: it
 prepares the file, runs [Grype](https://github.com/anchore/grype) on each
 part, and opens a report in your browser. You don't need to know any Grype
 commands.
+
+![The Grype report page: totals by severity, filters, and one row for each finding](https://cybershieldstudio.com/appsec/stack-sbom/grype-report.png)
 
 The report lists each vulnerable package, how severe the vulnerability is and
 which version fixes it. You can filter it to the ones known to be exploited.
@@ -217,15 +312,19 @@ on your machine and sends nothing.
 
 ## Requirements
 
-- Node.js 24 or later. There is nothing to `npm install`.
-- [Syft](https://github.com/anchore/syft) 1.55.0 or later, for containers and
-  release files. On macOS and Linux, the skill offers to download it.
-- SSH access, for a server or its containers
-- The AWS CLI, for ECS
-- Optional: Docker with buildx, for the base image facts
-- Room for 3.5 GB on disk, for the vulnerability check on your machine. On
-  Windows, also Docker or [Grype](https://github.com/anchore/grype) 0.121.3 or
-  later.
+| You need | When |
+|---|---|
+| An AI coding agent, such as Claude Code or Codex | Always, unless you [run the scripts yourself](#run-the-scripts-yourself) |
+| Node.js 24 or later. There is nothing to `npm install` | Always |
+| Your app's repository on your machine | You make an SBOM. Not needed to check a file you already have |
+| SSH access to the server | Your stack runs on a Linux server that isn't this machine |
+| Docker you can use without `sudo` on that server | Your stack runs in containers there |
+| [Syft](https://github.com/anchore/syft) 1.55.0 or later | You have containers or a release file. On macOS and Linux, the skill offers to download it |
+| The AWS CLI, signed in to a profile that can read what runs the container (the service and its tasks, the schedule or the stack), its task definition and, for an image in ECR, the image. We suggest a read-only one | Your containers run on Amazon ECS |
+| Docker on your machine, usable without `sudo` on Linux | Your containers run on this machine: Docker Desktop on a Mac, or Docker on Linux |
+| Docker with buildx | Optional: the base image facts |
+| An AppSec Watch account and token | The skill uploads for you. The free check in your browser needs neither |
+| Room for 3.5 GB on disk | You check for vulnerabilities on your machine. On Windows, also Docker or [Grype](https://github.com/anchore/grype) 0.121.3 or later |
 
 ## Install
 

@@ -1,17 +1,53 @@
 # stack-sbom
 
 An agent skill that makes a CycloneDX SBOM of what you actually run: the
-server, its containers and your app. Not just your lockfile.
+server, its containers and your app. Not just your lockfile. Then it can
+tell you which of those packages have known vulnerabilities.
 
-It reads your repo's Compose files, Dockerfiles and lockfiles to work out
-what you run. It asks only what the files can't answer, such as which host.
-Nothing runs on your servers until you approve the exact commands, and they
-are read-only. If it can't see something, the SBOM says so.
+![A first run: the request, Claude Code's permission prompt, the host question, the command approval, the choice of a check, and the Grype result](https://cybershieldstudio.com/appsec/stack-sbom/first-run.gif)
+
+In this run, Claude Code asks before it runs a script; that depends on your
+Claude Code settings. The skill asks which host, then asks once before it
+reads the stack. The stack here is an example shop on Docker Desktop.
+
+## Deployed stack, not source code
+
+A tool that reads your repository, such as GitHub's Dependabot, checks what
+your files declare. It alerts you to a vulnerable package in your lockfiles,
+and it can propose a newer tag for an image your Dockerfiles name. It is
+free, and you should keep it on.
+
+It can't see what is on the server: the OS packages, the packages inside
+each image, and the version that runs today. Most of what a server runs was
+never in your lockfile. This skill reads the server's own package list,
+and the images that run. A part it can't read is named in the file.
+
+## Who it is for
+
+- **A developer or a small team that deploys its own stack** and has no
+  security team to do this.
+- **Someone whose customer or auditor asked for an SBOM.**
+- **Someone who read about a new vulnerability** and has to know today
+  whether the stack has that package.
+
+## How it works
+
+You talk to your coding agent. Say "make an SBOM of the deployed stack".
+
+1. **It reads your repo** (Compose files, Dockerfiles, lockfiles) to work
+   out what you run. It asks only what the files can't answer, such as
+   which host.
+2. **You approve the exact commands.** They are read-only, and nothing runs
+   on your servers before your yes.
+3. **It writes one SBOM file.** If it can't see something, the file says
+   so. It also looks for private data in the file before any upload.
+4. **You pick how to check it.** See below.
 
 Haven't deployed yet? It can also make an SBOM of a release archive or a
 repo's lockfiles.
 
-Then it can tell you which of those packages have known vulnerabilities.
+## Check for vulnerabilities
+
 Pick one when it asks:
 
 - **On your machine, with Grype.** This is built in. The skill runs
@@ -23,11 +59,14 @@ Pick one when it asks:
   download it.
 - **With [AppSec Watch](https://cybershieldstudio.com/appsec).** Upload the
   file, and it is checked against new advisories every day, not just once.
+  Accounts are by invitation for now. The
+  [free check](https://cybershieldstudio.com/appsec/tools/sbom-check) in
+  your browser needs no account, and keeps nothing.
 
 Or just keep the file. It is standard CycloneDX, so other tools can read it.
 
-[Its README](skills/stack-sbom/README.md) says what it runs, and how to print the
-full command list.
+[Its README](skills/stack-sbom/README.md) has more requests to try, what it
+can read, what it runs, and how to print the full command list.
 
 Made by [CyberShield Studio](https://cybershieldstudio.com).
 
@@ -57,9 +96,11 @@ plugin on the Installed tab. Auto-update is off unless you turn it on.
 ## Requirements
 
 - Node.js 24 or later
-- [Syft](https://github.com/anchore/syft) 1.55.0 or later, to read
-  container images. If you don't have it, the skill offers to download it.
-- SSH access, only if you want an SBOM of a server or its containers
+- [Syft](https://github.com/anchore/syft) 1.55.0 or later, for container
+  images and release files. On macOS and Linux, the skill offers to
+  download it.
+- SSH access, only if your stack runs on a Linux server that isn't this
+  machine
 - 3.5 GB of disk, only for the vulnerability check on your machine. The first
   check downloads up to about 310 MB, and the skill asks you first. On
   Windows you also need Docker or [Grype](https://github.com/anchore/grype)

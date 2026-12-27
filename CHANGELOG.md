@@ -11,6 +11,24 @@ them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
 
+## Release 22 (2026-12-27)
+
+### Changed
+
+- Both README files say how a check of the deployed stack differs from a
+  check of the repository, such as GitHub's Dependabot, and who the skill
+  is for. The skill's README lists more requests to try, the words the
+  skill uses, and what you need for each kind of stack.
+- Both README files show a first run as a 20-second image, made from a real
+  run on an example stack. The skill's README also shows the Grype report
+  and the AppSec Watch Overview.
+
+### Added
+
+- The coverage list names two more programs read from their binary: nginx
+  and the Apache HTTP Server (`pkg:generic/nginx`, `pkg:generic/httpd`).
+  AppSec Watch compares both with Bitnami's records.
+
 ## Release 21 (2026-12-22)
 
 ### Added
