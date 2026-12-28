@@ -15,7 +15,7 @@ folder. Try one of these:
 There are more under [What you can ask](#what-you-can-ask). To install it,
 see [Install](#install).
 
-![A first run: the request, Claude Code's permission prompt, the host question, the command approval, the choice of a check, and the Grype result](https://cybershieldstudio.com/appsec/stack-sbom/first-run.gif)
+![A first run: the request, Claude Code's permission prompt, the host question, the command approval, and the Grype result](https://cybershieldstudio.com/appsec/stack-sbom/first-run.gif)
 
 In this run, Claude Code asks before it runs a script; that depends on your
 Claude Code settings. The skill asks which host, then asks once before it
@@ -108,10 +108,11 @@ the route.
 5. **It checks the file,** including for private IP addresses, internal host
    names and values that look like secrets. You see where each one is and
    what kind it is, never the value.
-6. **It asks how you want to check for vulnerabilities:** with
-   [AppSec Watch](https://cybershieldstudio.com/appsec), every day, or
-   [here with Grype](#check-for-vulnerabilities-on-your-machine), once. Or
-   just keep the file.
+6. **It asks how you want to check for vulnerabilities:**
+   [here with Grype](#check-for-vulnerabilities-on-your-machine), once, or
+   with [AppSec Watch](https://cybershieldstudio.com/appsec), every day. Or
+   just keep the file. Grype is the first choice, since it needs no account.
+   If you have stored an AppSec Watch token, AppSec Watch is first.
 
 Your answers are saved in `.stack-sbom/stack.json` in your repo, so the next
 run asks only about what changed.
@@ -128,16 +129,33 @@ After the first run, the skill offers the other places it found.
 
 ## What it can read
 
-| What you run | What it reads | What it needs |
-|---|---|---|
-| A Linux server | The packages in its dpkg, apk or rpm database | SSH to the server |
-| Containers on a Docker host | Each running image, by digest, from its registry | Docker usable without `sudo` on that host, and a login to any private registry |
-| Containers on Amazon ECS | The image each task runs, or will start next | The AWS CLI, signed in to a profile that can read it. Use a read-only one. See [Requirements](#requirements) |
-| An app on Vercel, Netlify or a similar platform | Its npm or pnpm lockfile, at the commit that is live | That commit |
-| An app run from source on a server | Its npm or pnpm lockfile, on that server | The folder it runs from |
-| Docker Desktop, or an image built on this machine | The running containers. An image with no registry digest is saved to a file, read and removed, after you say yes | Docker |
-| A release file: a program, `.zip`, `.tar.gz` or `.tgz` | Its contents, checked against the release's checksum file if it has one. Nothing in it is run | A clean checkout at the release's tag, and the file's path or https address |
-| A repo that isn't deployed | Its npm or pnpm lockfiles, at the current commit | Nothing else |
+The skill can look at your stack in five ways. Each needs its own kind of
+access, and each has its own blind spot. The table starts with the one that
+needs the least. You don't have to choose: say what you want an SBOM of, and
+the skill tells you what it needs.
+
+| Way in | It reads | It needs | It can't show you |
+|---|---|---|---|
+| **1. Your source folder** | The npm or pnpm lockfile, at a commit. For an app on Vercel or Netlify, at the commit that is live | Your repo. No server, no Docker, no login | The OS, your images, and packages in other languages |
+| **2. A release file** | The program, `.zip`, `.tar.gz` or `.tgz` you name, read with [Syft](https://github.com/anchore/syft), an open-source tool that lists packages. The file is checked against the release's checksum file if there is one. Nothing in it is run | The file's path or https address, and a clean checkout at the release's tag | The server it will run on |
+| **3. Containers on this machine** | Each running image, with Syft: its OS packages and your app's packages. An image you built here is saved to a file, read and removed, after you say yes | Docker, usable without `sudo` on Linux, and a login to any private registry | Your production server |
+| **4. A Linux server and its containers** | The server's own package list (dpkg, apk or rpm), each running image that has a registry digest (the `sha256:` ID an image gets when it is pushed), and the npm or pnpm lockfile of an app run from source | SSH to the server without a prompt, or run the skill on the server itself. For its containers, Docker usable without `sudo` there. For a private registry, a login on the machine you run the skill on | Over SSH, an image with no registry digest, such as one built there and never pushed. Also a program copied there by hand |
+| **5. Containers on Amazon ECS** | The image each task runs, or will start next | The AWS CLI, signed in to a profile that can read it. Use a read-only one. See [Requirements](#requirements) | The machine under the container, which AWS or you manage |
+
+Three things people often ask:
+
+- **Is this Syft and Grype?** In part. Syft reads images and release files.
+  The skill reads lockfiles and a server's package list itself, and puts
+  every part in one file. Grype comes after, and only if you pick it: it
+  checks the finished file, whichever way it was made, and needs no more
+  access to your stack.
+- **Does it run Syft on my server?** Not over SSH. The server only answers
+  [read-only commands](#what-it-runs). Your machine downloads each image
+  from its registry, by the digest the server reports, and reads it there.
+- **Does it log in to my registry?** No. A public image needs no login. For
+  a private one, run `docker login` yourself, on your machine. For an image
+  in Amazon ECR that runs on ECS, the AWS CLI gives a token for that one
+  read, and the skill doesn't save it.
 
 A lockfile lists what was declared, not what is installed. For a deployed
 stack, the running image is the better evidence, so the skill reads that
@@ -151,16 +169,32 @@ doesn't match your Dockerfile. If your build bundles npm packages into its
 own files, Syft can't see them: tell the skill, and it adds them from the
 app's lockfile.
 
-### What it can't read yet
+### What is supported
 
-- Lockfiles other than npm's and pnpm's
-- An image built on a remote host that was never pushed to a registry
-- Podman and Windows containers
-- Cloud Run and other cloud container services, apart from ECS
-- A platform that runs your Dockerfile, such as Fly.io, Render or Railway
+| | Supported | Not yet |
+|---|---|---|
+| **Your machine** | macOS and Linux | Windows: the skill can't read containers there, and the rest is not tested |
+| **The server's OS** | Debian, Ubuntu, Alpine, Amazon Linux, RHEL, CentOS, Fedora, Rocky Linux and AlmaLinux, and systems based on Debian, RHEL or Fedora | SUSE, Arch Linux, Windows Server |
+| **Languages, from a lockfile** | JavaScript and TypeScript: `package-lock.json` (version 2 or 3) and `pnpm-lock.yaml` (version 9) | Yarn, Bun, Python, Go, Java, Ruby, PHP, Rust and .NET lockfiles |
+| **Languages, inside an image or a release file** | What [Syft](https://github.com/anchore/syft) finds there, such as npm, Python, Go, Java, Ruby and PHP packages | A package that was compiled or bundled in and left no record |
+| **Where containers run** | Docker, Docker Compose, Docker Desktop and Amazon ECS, with Linux images | Kubernetes, Podman, Cloud Run and other cloud container services, Windows containers |
+| **Registries** | Any registry that your machine can pull from after `docker login`, such as Docker Hub, GitHub (`ghcr.io`) or Amazon ECR | An image built on a remote host and never pushed to a registry |
+| **App platforms** | Vercel, Netlify and others that build from your source: the lockfile at the live commit | A platform that runs your Dockerfile, such as Fly.io, Render or Railway |
 
-For a part it can't collect, it can write a short gap report with no names
-or addresses in it. Email it to support@cybershieldstudio.com if you want that part supported. The
+So a Python or Go app is covered when it runs in a container or you have its
+release file, and not when all you have is its source folder.
+
+**Listed is not the same as checked.** The file lists every package the
+skill finds. Which ones are compared with known vulnerabilities depends on
+the checker. Grype has its own list. AppSec Watch compares npm, Go, PyPI
+(Python) and Maven (Java) packages, and some Linux releases, language runtimes and applications:
+[references/coverage.md](references/coverage.md) names each one. It shows
+every other package as not compared, never as clear.
+
+A part the skill can't collect is marked "not collected" in the file, with
+the reason. If it can't collect any part, it writes no file and says why. It
+can also write a short gap report, with no names or addresses in it. Email
+it to support@cybershieldstudio.com if you want that part supported. The
 skill doesn't send it.
 
 ## What it runs
@@ -217,12 +251,35 @@ folder (`~/Library/Caches` on a Mac, `~/.cache` on Linux). Docker keeps the
 Grype image itself. Everything else it writes
 stays in `.stack-sbom/` in your repo.
 
+## Check for vulnerabilities on your machine
+
+This is built in, and it needs no account. It is the first choice the skill
+offers, unless you have stored an AppSec Watch token. Choose Grype when the skill asks, and it does the rest: it
+prepares the file, runs [Grype](https://github.com/anchore/grype) on each
+part, and opens a report in your browser. You don't need to know any Grype
+commands.
+
+![The Grype report page: totals by severity, filters, and one row for each finding](https://cybershieldstudio.com/appsec/stack-sbom/grype-report.png)
+
+The report lists each vulnerable package, how severe the vulnerability is and
+which version fixes it. You can filter it to the ones known to be exploited.
+Your package list and the report stay on your machine. The report is one
+HTML file, saved under `.stack-sbom/grype/` in your repo, so you can open it
+again later.
+
+You don't need to install Grype. If you don't have it, the skill runs it in
+Docker. If Docker isn't running either, it offers to download Grype to your
+cache folder. It asks before each of these, and the first check also downloads
+the vulnerability database. On Windows there is no Grype download, so you need
+Docker or Grype there.
+
+A Grype check covers what is known today. Run it again to catch new
+advisories, or use AppSec Watch, which checks every day.
+
 ## Upload to AppSec Watch
 
-This is optional. AppSec Watch compares the file with new advisories every
-day. The first upload creates an asset, and later ones update it.
-
-![The AppSec Watch Overview, with example data: the totals, the first remediation actions, and the assets and units](https://cybershieldstudio.com/appsec/stack-sbom/appsec-watch-overview.png)
+This is optional. A Grype check is of one day; AppSec Watch compares the
+file with new advisories every day. The first upload creates an asset, and later ones update it.
 
 You need a token. In AppSec Watch Settings, under API access, make one that
 is "Upload only". Then store it from your own terminal, never in the chat.
@@ -244,29 +301,7 @@ AppSec Watch accounts are by invitation for now. Ask for one at
 
 To try it without an account, upload the file to the
 [free check](https://cybershieldstudio.com/appsec/tools/sbom-check) in your
-browser. It keeps nothing. The Grype check needs no account either.
-
-## Check for vulnerabilities on your machine
-
-This is built in. Choose Grype when the skill asks, and it does the rest: it
-prepares the file, runs [Grype](https://github.com/anchore/grype) on each
-part, and opens a report in your browser. You don't need to know any Grype
-commands.
-
-![The Grype report page: totals by severity, filters, and one row for each finding](https://cybershieldstudio.com/appsec/stack-sbom/grype-report.png)
-
-The report lists each vulnerable package, how severe the vulnerability is and
-which version fixes it. You can filter it to the ones known to be exploited.
-Your package list and the report stay on your machine.
-
-You don't need to install Grype. If you don't have it, the skill runs it in
-Docker. If Docker isn't running either, it offers to download Grype to your
-cache folder. It asks before each of these, and the first check also downloads
-the vulnerability database. On Windows there is no Grype download, so you need
-Docker or Grype there.
-
-A Grype check covers what is known today. Run it again to catch new
-advisories, or use AppSec Watch, which checks every day.
+browser. It keeps nothing.
 
 ## Use another tool
 
@@ -338,7 +373,35 @@ In Claude Code, the plugin is the easy way. Run these one per message:
 /plugin install stack-sbom@stack-sbom
 ```
 
-For another agent, or to install by hand, copy or link this folder to:
+In Codex, ask for it. Codex downloads this folder and puts it in place:
+
+```
+Install the stack-sbom skill from https://github.com/cybershield-studio/stack-sbom/tree/main/skills/stack-sbom
+```
+
+Codex stops if the folder is already there. To update, delete
+`~/.codex/skills/stack-sbom/`, then ask again.
+
+In Antigravity, run this in a terminal. It installs the skill for all your
+projects. Run it again to update:
+
+```
+agy plugin install https://github.com/cybershield-studio/stack-sbom
+```
+
+For OpenCode or another agent, and for Codex and Antigravity too, you can run
+this in a terminal, from your app's repository. Add `-g` to install it for all your
+projects, not only that one:
+
+```
+npx skills add cybershield-studio/stack-sbom
+```
+
+The command is Vercel's open-source `skills` tool. It sends an anonymous
+install record to [skills.sh](https://skills.sh); set `DISABLE_TELEMETRY=1`
+to turn that off. The skill itself sends no telemetry.
+
+To install by hand, copy or link this folder to:
 
 | Agent | Folder |
 |---|---|

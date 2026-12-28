@@ -151,7 +151,8 @@ alone.
 With no saved answers, start here, unless the person asks for all their
 deployment targets at once. Finish one, the one `detect` prints as "Fast path",
 and show its result. Ask one question before the command approval, and the
-two safety gates. A person who meets twenty questions before any result
+safety gates: the approval, and the upload's yes when the person chose
+AppSec Watch. A person who meets twenty questions before any result
 stops halfway.
 
 1. **Check the proposal first.** `detect` does not read deploy scripts.
@@ -207,17 +208,21 @@ stops halfway.
    duplicate). On "details", list each default with its basis. Do not wait
    for an answer before the approval.
 5. Go on with "Make an SBOM of a deployed stack" from step 6. Ask question
-   11 after the build (F3), and the upload's yes.
+   11 after the build (F3). Ask the upload's yes only when the person
+   chose AppSec Watch there: the Grype choice and the files choice send
+   nothing, so they have no such question.
 6. **After the first result, one line, once:** "This repository also seems
    to have <the other proposed deployment targets, by type and name>: add
    them?"
-   When the person chose AppSec Watch at question 11 (choice 1), the line
+   When the person chose AppSec Watch at question 11, the line
    is instead: "Next, if you want: keep this current after each deploy
    (one line in your deploy script), or add the other deployment targets this
    repository seems to have: <their names>." Leave out the part about
    other deployment targets when `detect` proposed none. A local Grype check is not
-   watched: never offer the deploy line after choice 2 or 3. On that pick,
-   follow "Repeat after a deploy", which asks question 10 first. When a
+   watched: never offer the deploy line after the Grype choice or the files
+   choice, and say nothing of an upload or a token there. Only when the
+   person, after the AppSec Watch choice, takes the deploy line, follow
+   "Repeat after a deploy", which asks question 10 first. When a
    container is built here from a folder with a JavaScript lockfile, add:
    "packages a bundler compiles into that app are not in this result yet."
    Ask nothing unless the person picks. Never repeat the offer.
@@ -516,22 +521,26 @@ Use this when the person asks for an SBOM of their deployed stack.
     says a saved lockfile was not added, add `--without-lockfile` only on the person's word.
 12. Run `node scripts/grype.mjs <repository> --target <name> --status`
     (it runs and writes nothing). Then ask question 11 in
-    `references/questions.md`, in its words: checked by AppSec Watch, here
-    by Grype, or neither. When the status printed a note (the text after
-    `For choice 2:`), add it under choice 2, word for word: it gives the
-    download Grype needs here.
+    `references/questions.md`, in its words: checked here by Grype, by
+    AppSec Watch, or neither. Grype is first and recommended, unless the
+    status's last line says an upload token is stored here: then AppSec
+    Watch is. When the status printed a note (the text after
+    `For the Grype choice:`), add it under the Grype choice, word for word:
+    it gives the download Grype needs here.
     Skip the question only when the person saved `stop_before_upload:
     false`: then go to step 13. Save the answer as `standard_export` (step
     6's draft, every unit listed).
-    - Choice 1: step 13.
-    - Choice 2, Grype: run `node scripts/grype.mjs <repository> --target
+    - The AppSec Watch choice: step 13.
+    - The Grype choice: run `node scripts/grype.mjs <repository> --target
       <name>`, with `--download` when the note named the database download
-      (the person chose 2 knowing it). It writes `report.html` beside the
+      (the person chose Grype knowing it). It writes `report.html` beside the
       findings: every finding, with filters, and the offer said to the
       person. Open that page for them with the system's opener (`open` on
       macOS, `xdg-open` on Linux): it is a local file, and nothing on it
       loads from the network. Then say the total, by severity, the
-      findings known to be exploited and that the report is open, then
+      findings known to be exploited, that the report is open and the path
+      of its file as the script prints it (the person can open it again
+      or keep it), then
       the script's offer, if it printed one; the counts for each part on
       "details". Name every part Grype failed
       on or skipped, and say the total covers only the parts it read. Do not open its findings files unless the
@@ -543,16 +552,16 @@ Use this when the person asks for an SBOM of their deployed stack.
       names. When it says Docker is here but does not answer, offer both:
       the person starts Docker and you run it again, or the download.
       Exit 2 with install lines: show them; install nothing.
-    - Choice 3, the files: run `node scripts/export.mjs <repository>
+    - The files choice: run `node scripts/export.mjs <repository>
       --target <name>`. Show the folder, each part's package count, the
       command for the tool the person names (Grype's is printed; another
       tool reads the files as they are), and the three sentences it prints
       at the end, word for word, every time.
-    - Choice 2 or 3: the export (which `grype.mjs` runs first) exits 1
+    - The Grype choice or the files choice: the export (which `grype.mjs` runs first) exits 1
       when a part's name looks private. Say so, and on the person's yes run
       the same command again with `--names neutral`. It never sends the
       files anywhere, and neither do you.
-13. On choice 1 (or with that saved setting), run
+13. On the AppSec Watch choice (or with that saved setting), run
     `node scripts/upload.mjs <repository> --target <name>`, with `--yes`
     after the person's yes. Do not ask for a token or an address first: the
     script finds the token itself, in `APPSEC_WATCH_TOKEN` or in the

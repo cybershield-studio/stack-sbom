@@ -23,7 +23,9 @@ each default with its basis when the person asks.
 | F3 | Question 11, after the build | `standard_export` |
 
 On a repository with one Compose file, F1 is one question: which host. The
-command approval (8b) and the upload's yes are safety gates: always asked.
+command approval (8b) and the upload's yes are safety gates. The approval
+is always asked. The upload's yes is asked before every upload, so only
+after the AppSec Watch choice of F3: Grype and the files send nothing.
 Ask F1 in one call of the client's question tool when it has one, and each
 gate and F3 the same way (`SKILL.md`, "How to talk to the person").
 
@@ -187,31 +189,42 @@ privacy check are shown (`SKILL.md` step 11). Ask it in these words:
 
 > The SBOM (software bill of materials) file is ready. Do you want it
 > checked for known vulnerabilities?
-> 1. AppSec Watch at cybershieldstudio.com (recommended). With an account:
->    it is uploaded and matched again each time new advisories arrive; an
->    email tells you when a later match needs a look (on unless you turn it
+> 1. Here (locally), with Grype (recommended). Grype is an open-source
+>    vulnerability scanner made by Anchore. Nothing leaves this machine. It
+>    lists the vulnerabilities Grype finds for each part, in a report page
+>    saved in the `.stack-sbom/` folder of your repository. It is a check
+>    of today.
+> 2. AppSec Watch at cybershieldstudio.com. With an account: it is
+>    uploaded and matched again each time new advisories arrive; an email
+>    tells you when a later match needs a look (on unless you turn it
 >    off); and the matches become remediation actions, by part of your
 >    stack. Without one: a free one-time check in your browser; nothing is
 >    kept.
-> 2. Here (locally), with Grype, an open-source vulnerability scanner made
->    by Anchore. Nothing leaves this machine. It lists the vulnerabilities
->    Grype finds for each part.
 > 3. Neither. Show me the SBOM files.
 
 With the client's question tool, the header is `3 · Check` and the
-labels are "AppSec Watch at cybershieldstudio.com (Recommended)", "Here
-(locally), with Grype" and "Neither: show me the SBOM files"; each
+labels are "Here (locally), with Grype (Recommended)", "AppSec Watch at
+cybershieldstudio.com" and "Neither: show me the SBOM files"; each
 description is the rest of its choice's words.
 
+Grype goes first because it needs no account, and its result is on the
+person's machine in minutes. One case differs: when the status below says
+an upload token is stored here, the person has an AppSec Watch account.
+Then put the AppSec Watch choice first, as number 1, with Grype as number
+2, and move "(recommended)" from Grype to AppSec Watch. The number is the
+place in the list, never the choice. The rest of each choice's words stays
+as it is.
+
 Before asking, run `node scripts/grype.mjs <repository> --target <name>
---status`. When it prints a note (the text after `For choice 2:`), add
-the note under choice 2, word for word: it says what Grype would download here (its database, about 220 MB
+--status`. When it prints a note (the text after `For the Grype choice:`), add
+the note under the Grype choice, word for word: it says what Grype would download here (its database, about 220 MB
 and 3.5 GB on disk, and Grype itself, or its image when it runs in Docker), so the
-person chooses knowing the size.
+person chooses knowing the size. Its last line says which choice goes
+first.
 
 | # | Ask | Values | In the draft |
 |---|---|---|---|
-| 11 | The question above. Asked after each build, unless the person saved `stop_before_upload: false` (then the file is uploaded, as choice 1). | 1, 2 or 3 | `instance.standard_export`: `false` for 1, `true` for 2 and 3. With `true`, the repeat after a deploy also writes the standard copy |
+| 11 | The question above. Asked after each build, unless the person saved `stop_before_upload: false` (then the file is uploaded, as with the AppSec Watch choice). | AppSec Watch, Grype or the files | `instance.standard_export`: `false` for AppSec Watch, `true` for Grype and the files. With `true`, the repeat after a deploy also writes the standard copy |
 
 ## Saving
 

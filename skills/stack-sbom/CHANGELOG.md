@@ -11,6 +11,33 @@ them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
 
+## Release 23 (2026-12-28)
+
+### Changed
+
+- The check question puts Grype first, as the recommended choice: it needs
+  no account, and the report is a page saved on your machine. With a stored
+  AppSec Watch upload token, AppSec Watch stays first. `grype.mjs --status`
+  says which (`recommend`). It was AppSec Watch first for everyone.
+- Both README files put the Grype check before AppSec Watch. The
+  repository's README shows the Grype report. The skill's README no longer
+  shows a picture of AppSec Watch: the skill is useful with no account.
+- Both README files give the short way to install in Codex: ask Codex to
+  install the skill from the repository's address. No clone and no copy.
+- Both README files give one terminal command that installs the skill for
+  Codex, Antigravity, OpenCode or another agent:
+  `npx skills add cybershield-studio/stack-sbom`.
+- Both README files give Antigravity's own install command:
+  `agy plugin install https://github.com/cybershield-studio/stack-sbom`.
+- After a Grype check, the line on AppSec Watch's free check says what it
+  shows: the advisory matches by severity, grouped, with suggested
+  remediation actions. The report page no longer says that remediation
+  actions need an account.
+- Both README files explain the five ways the skill can read a stack, from
+  a source folder to a server over SSH and Amazon ECS, and the access each
+  needs. The skill's README lists the supported operating systems, languages,
+  registries and platforms, and what is not supported yet.
+
 ## Release 22 (2026-12-27)
 
 ### Changed

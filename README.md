@@ -4,7 +4,7 @@ An agent skill that makes a CycloneDX SBOM of what you actually run: the
 server, its containers and your app. Not just your lockfile. Then it can
 tell you which of those packages have known vulnerabilities.
 
-![A first run: the request, Claude Code's permission prompt, the host question, the command approval, the choice of a check, and the Grype result](https://cybershieldstudio.com/appsec/stack-sbom/first-run.gif)
+![A first run: the request, Claude Code's permission prompt, the host question, the command approval, and the Grype result](https://cybershieldstudio.com/appsec/stack-sbom/first-run.gif)
 
 In this run, Claude Code asks before it runs a script; that depends on your
 Claude Code settings. The skill asks which host, then asks once before it
@@ -43,12 +43,29 @@ You talk to your coding agent. Say "make an SBOM of the deployed stack".
    so. It also looks for private data in the file before any upload.
 4. **You pick how to check it.** See below.
 
-Haven't deployed yet? It can also make an SBOM of a release archive or a
-repo's lockfiles.
+## What it can read
+
+There are five ways in, and each needs its own kind of access. You say what
+you want an SBOM of; the skill says what it needs.
+
+| Way in | It needs |
+|---|---|
+| 1. Your source folder: npm and pnpm lockfiles | Your repo |
+| 2. A release file | The file, and a clean checkout at its tag |
+| 3. Containers on this machine | Docker, and a login to any private registry |
+| 4. A Linux server and its containers | SSH, or run it on the server. For the containers, Docker without `sudo` there |
+| 5. Containers on Amazon ECS | The AWS CLI, signed in to a profile that can read them |
+
+A Python, Go, Java, Ruby or PHP app is read from its container image or
+release file, not from its source folder. Not supported yet: Kubernetes, Podman,
+Windows servers, and lockfiles other than npm's and pnpm's.
+[The full list](skills/stack-sbom/README.md#what-is-supported) has each
+operating system, language, registry and platform.
 
 ## Check for vulnerabilities
 
-Pick one when it asks:
+Pick one when it asks. Grype is the first choice, since it needs no
+account. If you have stored an AppSec Watch token, AppSec Watch is first.
 
 - **On your machine, with Grype.** This is built in. The skill runs
   [Grype](https://github.com/anchore/grype), an open-source vulnerability
@@ -57,6 +74,9 @@ Pick one when it asks:
   learn, and your package list stays on your machine. You
   don't need to install Grype: the skill runs it in Docker, or offers to
   download it.
+
+![The Grype report page: totals by severity, filters, and one row for each finding](https://cybershieldstudio.com/appsec/stack-sbom/grype-report.png)
+
 - **With [AppSec Watch](https://cybershieldstudio.com/appsec).** Upload the
   file, and it is checked against new advisories every day, not just once.
   Accounts are by invitation for now. The
@@ -89,9 +109,35 @@ Then ask Claude to "make an SBOM of the deployed stack", or run
 To update, run `/plugin marketplace update stack-sbom`, then update the
 plugin on the Installed tab. Auto-update is off unless you turn it on.
 
-**Codex, OpenCode, Antigravity or another agent.** Copy or link
+**Codex.** Ask Codex for it, then start a new session:
+
+```
+Install the stack-sbom skill from https://github.com/cybershield-studio/stack-sbom/tree/main/skills/stack-sbom
+```
+
+**Antigravity.** Run this in a terminal, then start a new session. Run it
+again to update:
+
+```
+agy plugin install https://github.com/cybershield-studio/stack-sbom
+```
+
+**OpenCode or another agent.** Run this in a terminal, from your app's
+repository. It works for Codex and Antigravity too. Add `-g` to install it for
+all your projects, not only that one:
+
+```
+npx skills add cybershield-studio/stack-sbom
+```
+
+The command is Vercel's open-source `skills` tool. It sends an anonymous
+install record to [skills.sh](https://skills.sh); set `DISABLE_TELEMETRY=1`
+to turn that off. The skill itself sends no telemetry.
+
+Or copy or link
 `skills/stack-sbom/` into the agent's skills folder, for example
-`~/.codex/skills/` or `~/.agents/skills/`.
+`~/.agents/skills/`.
+[Its README](skills/stack-sbom/README.md#install) lists the folder of each agent.
 
 ## Requirements
 

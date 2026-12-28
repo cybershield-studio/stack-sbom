@@ -14,10 +14,12 @@
  *   itself, and the container sees only the part's file and the database.
  *   An older installed Grype is left as it is, and never run.
  * - `--status` runs no scan and writes nothing. It says, before question 11
- *   is asked, what choice 2 would need here: Grype ready, Grype's database
+ *   is asked, what the Grype choice would need here: Grype ready, Grype's database
  *   to download first (`DATABASE_SIZE`), Grype from its image in Docker,
  *   Grype's own download, or nothing to run it with. The agent adds its
- *   note to choice 2, so the person decides knowing the size.
+ *   note to the Grype choice, so the person decides knowing the size. Its
+ *   last line says which choice goes first: Grype, or AppSec Watch when an
+ *   upload token is stored here (the person has an account).
  * - Grype installed with no database yet: it stops and exits 3 unless
  *   `--download`, the person's yes to that download.
  * - It runs `export.mjs` first, then Grype once for each part's file, with
@@ -107,11 +109,11 @@ export const DATABASE_SIZE = "about 220 MB to download, 3.5 GB on disk once unpa
 export const IMAGE_SIZE = "about 90 MB";
 
 /**
- * The free check's sentence until slice F1 is built (export design §5a.3):
- * what `components/appsec-site/SbomCheckResult.tsx` shows today. The test
- * holds it equal to the design's.
+ * The free check's sentence (export design §5a.3): what its result page
+ * shows (`components/appsec-site/SbomCheckViews.tsx`). The test holds it
+ * equal to the design's.
  */
-export const FREE_CHECK_SENTENCE = "AppSec Watch's free check reads this file once, with no account, and keeps nothing. It shows the matches by severity and the ones to look at first: open <address> and choose <the full file>.";
+export const FREE_CHECK_SENTENCE = "AppSec Watch's free check reads this file once, with no account, and keeps nothing. It shows the vulnerability advisory matches by severity, groups them, and suggests remediation actions: open <address> and choose <the full file>.";
 
 // ── Grype's output (moved from app_stack/compare/compare_grype.py) ─────────
 
@@ -298,7 +300,7 @@ const noGrype = ({ installed }) => (installed === null ? "Grype is not installed
 const STOPPED = "Docker is here but does not answer";
 
 /**
- * The note `--status` gives for choice 2 of question 11, or null when Grype
+ * The note `--status` gives for the Grype choice of question 11, or null when Grype
  * is ready. `choice` is `chooseGrype`'s; `database` whether the database it
  * would use is there.
  */
@@ -315,8 +317,25 @@ export function choiceNote(choice, database) {
     const program = `${noGrype(choice)}: the skill would download it (${choice.size}), after a yes; nothing is installed`;
     return `${program}${database ? "." : `. It would also ${once}.`}${start}`;
   }
-  return `${noGrype(choice)}, and the skill has no download for this machine: choice 2 needs Docker running, or Grype installed first.`;
+  return `${noGrype(choice)}, and the skill has no download for this machine: the Grype choice needs Docker running, or Grype installed first.`;
 }
+
+/**
+ * Which choice of question 11 goes first, marked as recommended. Grype needs
+ * no account and its result is here in minutes, so it is first for a person
+ * with no account (owner, 2026-12-28; it was AppSec Watch since 2026-12-08).
+ * A stored upload token means an account: there the daily match is the
+ * better check, and it stays first.
+ * @param {boolean} token whether an upload token is stored here
+ * @returns {"grype" | "appsec_watch"}
+ */
+export const recommended = (token) => (token ? "appsec_watch" : "grype");
+
+/** The last line of `--status`, for each answer of `recommended`. */
+export const FIRST_CHOICE = {
+  grype: "First choice, marked as recommended: Grype. No AppSec Watch upload token is stored here.",
+  appsec_watch: "First choice, marked as recommended: AppSec Watch. An upload token is stored here, so the person has an account.",
+};
 
 /** The installed Grype's version, or null when none answers. */
 export function grypeVersion() {
@@ -450,7 +469,7 @@ export function pageOffer({ findings, coverage, token, address, file }) {
   // Question 11's words: the ongoing match is the account's, never the free check's (Codex, report round 1).
   const lines = token
     ? ["With AppSec Watch, the file is matched again each time new advisories arrive; an email tells you when a later match needs a look; and the matches become remediation actions, by part of your stack.", 'To upload it, tell your agent: "upload it".']
-    : ["With an AppSec Watch account, the file is matched again each time new advisories arrive; an email tells you when a later match needs a look; and the matches become remediation actions, by part of your stack. Without one:", FREE_CHECK_SENTENCE.replace("<address>", address).replace("<the full file>", file)];
+    : ["With an AppSec Watch account, the file is matched again each time new advisories arrive, and an email tells you when a later match needs a look. Without one:", FREE_CHECK_SENTENCE.replace("<address>", address).replace("<the full file>", file)];
   return { title: `${count(findings, "finding")}. Where do you start?`, lines: [...lines, compares] };
 }
 
@@ -508,14 +527,15 @@ async function main(argv) {
   let choice = chooseGrype({ installed: grypeVersion(), docker: args.file ? "absent" : dockerState(), program: args.file ? null : readyCopy(kept, pin), pin: args.file ? null : pin });
   const shared = sharedDatabaseFolder();
 
-  // Before question 11: what choice 2 needs here, so the person decides knowing the download. Nothing runs or is written.
+  // Before question 11: what the Grype choice needs here, so the person decides knowing the download, and which choice goes first. Nothing runs or is written.
   if (args.status) {
-    const { loadInstance } = await import("./session.mjs");
+    const { DEFAULT_WATCH_URL, loadInstance, watchAddress } = await import("./session.mjs");
     const root = path.resolve(args.positional[0]);
     loadInstance(root, args.instance);
     const database = choice.way === "installed" ? localDatabase() : containerDatabase(shared);
     const note = choiceNote(choice, database);
-    say(args.json, { grype: choice.installed, tested: ROUTES.grype_tested, way: choice.way, docker: choice.docker, offer: choice.offer, database, note }, [note === null ? "Grype is ready here, with its database: choice 2 needs no note." : `For choice 2: ${note}`]);
+    const recommend = recommended(findToken(watchAddress(process.env.APPSEC_WATCH_URL || DEFAULT_WATCH_URL) ?? DEFAULT_WATCH_URL).token !== "");
+    say(args.json, { grype: choice.installed, tested: ROUTES.grype_tested, way: choice.way, docker: choice.docker, offer: choice.offer, database, note, recommend }, [note === null ? "Grype is ready here, with its database: the Grype choice needs no note." : `For the Grype choice: ${note}`, FIRST_CHOICE[recommend]]);
     return;
   }
 
