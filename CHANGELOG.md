@@ -11,6 +11,24 @@ them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
 
+## Release 24 (2026-12-31)
+
+### Added
+
+- Example runs in the skill's README: five kinds of run, from a source
+  folder to a production server. Each one says what to ask, what you get,
+  what it can't show, and what to do where it can stop. The repository's
+  README has a short table: which run answers your question.
+- PHP built from source, as in the official `php` and `wordpress` images,
+  counts as compared: AppSec Watch now matches it (`php-cli`, `php-fpm`
+  and `php`). It was "not compared".
+- The kernel that runs on a Debian or Ubuntu server counts as compared, by
+  the `running_kernel` property that the skill already writes. The other
+  installed kernels, modules and headers are not compared. Ubuntu kernels
+  were "not compared" before.
+- Composer (PHP) packages count as compared, such as those of Laravel,
+  Drupal and Magento. They were "not compared".
+
 ## Release 23 (2026-12-28)
 
 ### Changed

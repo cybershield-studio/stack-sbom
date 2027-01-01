@@ -43,6 +43,20 @@ You talk to your coding agent. Say "make an SBOM of the deployed stack".
    so. It also looks for private data in the file before any upload.
 4. **You pick how to check it.** See below.
 
+## Which run answers your question
+
+| Your question | Say this | It can't show you |
+|---|---|---|
+| Which of my app's packages have known vulnerabilities? | "Make an SBOM of this repo. It isn't deployed yet." | The server, your images, or packages in other languages |
+| What is vulnerable on the server my app runs on? | "Make an SBOM of the deployed stack." | A part it has no way into. The file names it as not collected |
+| What is in the images I run on this machine? | "Make an SBOM of what runs in Docker Desktop on this machine." | Production |
+
+The repo run takes seconds and answers what your repo declares. The deployed
+run answers what runs: the server's OS and kernel, and the packages inside
+each image. If your app is deployed, start there.
+[Example runs](skills/stack-sbom/README.md#example-runs) shows each one, and
+where it can stop.
+
 ## What it can read
 
 There are five ways in, and each needs its own kind of access. You say what

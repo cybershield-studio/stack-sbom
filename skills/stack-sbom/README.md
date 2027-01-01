@@ -12,8 +12,9 @@ folder. Try one of these:
 - "Make an SBOM of this repo. It isn't deployed yet."
 - "Check this SBOM file: `<path>`."
 
-There are more under [What you can ask](#what-you-can-ask). To install it,
-see [Install](#install).
+There are more under [What you can ask](#what-you-can-ask).
+[Example runs](#example-runs) shows what each kind of run can and can't
+tell you. To install it, see [Install](#install).
 
 ![A first run: the request, Claude Code's permission prompt, the host question, the command approval, and the Grype result](https://cybershieldstudio.com/appsec/stack-sbom/first-run.gif)
 
@@ -127,6 +128,110 @@ After the first run, the skill offers the other places it found.
 | Deployment target | One place you deploy to, with everything that runs there: a host and what is on it, an app on a platform, or an Amazon ECS service. Each one gets its own SBOM, and becomes one asset if you upload it |
 | Unit | One part of a deployment target: a host, a container image or an application |
 
+## Example runs
+
+The same repository can give very different answers. It depends on what
+you ask the skill to read. Start from the question you want answered:
+
+| Your question | Say this | It reads |
+|---|---|---|
+| Which of my app's packages have known vulnerabilities? | "Make an SBOM of this repo. It isn't deployed yet." | Your npm or pnpm lockfile |
+| What is vulnerable on the server my app runs on? | "Make an SBOM of the deployed stack." | The server's packages, each image that runs, and your app |
+| What is in the images I run on this machine? | "Make an SBOM of what runs in Docker Desktop on this machine." | Each running container's image |
+| Is this file I made with another tool any good? | "Check this SBOM file: `<path>`." | Only the file |
+
+Each run ends the same way: you check the file, fix what it finds, and make
+a new file after the next deploy. These examples show what each run looks
+like, and where it can stop.
+
+### 1. The quickest run: your source folder
+
+You say: "Make an SBOM of this repo. It isn't deployed yet."
+
+- **What happens:** the skill reads your lockfile at the current commit. It
+  asks almost nothing, and it shows you the command list once. Nothing runs
+  on a server. It takes seconds.
+- **What you get:** your app's npm packages, without the development ones.
+  A typical Next.js app has a few hundred. The check shows which have known
+  vulnerabilities and which version fixes each one.
+- **What it can't show:** the server's OS and kernel, the packages inside
+  your images, and packages in other languages. If your app also has a
+  Python back end, none of its packages are in this file.
+- **Good for:** a first look in a few minutes, or an app you haven't
+  deployed yet.
+
+This answers "what does my repo declare?", the same question a repository
+check such as Dependabot answers. It does not answer "what runs?".
+
+### 2. The full run: production on a Linux server
+
+You say: "Make an SBOM of the deployed stack."
+
+- **What happens:** the skill picks production if your files show it, and
+  asks which host: an ssh alias, or `user@host`. You approve the command
+  list. It reads the server over ssh, then reads each running image from its
+  registry on your machine.
+- **What you get:** the server's own packages, each running image and your
+  app. On a server that hasn't been updated in a while, the first result is
+  often one remediation action: update the host's packages, then reboot,
+  because the kernel is among them. None of those packages were in your
+  lockfile.
+- **What it can correct:** your files are a guess. Say the Compose file
+  names five services, but the server runs one container that a deploy
+  script starts. The skill sees what really runs, names the container it
+  didn't expect, and offers to add it in place of the five.
+- **Where it can stop, and what to do:**
+
+  | It says | Why | Do this |
+  |---|---|---|
+  | ssh asked for a password, a key touch or a code | Your key isn't in the ssh agent the skill uses | Run `ssh-add <your key>` in the same terminal your agent runs in, or add a `Host` entry with an `IdentityFile` to `~/.ssh/config` and give the skill that alias. It never takes a key path |
+  | Not collected (no_access): this machine could not read the image from its registry | The image is in a private registry, and your machine isn't logged in to it | Run `docker login` for that registry on your machine, then ask the skill to collect again. Or build the file without that container: the file says it was not collected, and why |
+
+This answers "what is vulnerable in what I run?". Start here if your app is
+deployed.
+
+### 3. Production in two places: a platform and a server
+
+A common setup: the front end on Vercel and an API on a server. That is two
+deployment targets, so you get two files, and two assets if you upload
+them.
+
+- The first run does the one the skill picks. Then it offers the other.
+- For the app on Vercel or Netlify, it asks which commit is live, and reads
+  the lockfile at that commit.
+- For the server, it is the full run above.
+
+Say "Now do the staging server" the same way, for a third file.
+
+### 4. Containers on your machine
+
+You say: "Make an SBOM of what runs in Docker Desktop on this machine."
+
+The skill reads each running image: its OS packages and your app's
+packages. An image you built and never pushed is saved to a file, read and
+removed, after you say yes. Your Mac's own packages are left out on
+purpose. This is a good way to check an image before you push it. It tells
+you nothing about production.
+
+### 5. A file from another tool
+
+You say: "Check this SBOM file: `<path>`."
+
+The skill tells you whether AppSec Watch would accept the file, what it
+holds and what would be compared. Watch where the file came from. A tool
+pointed at a repository folder, such as `syft dir:`, lists everything in
+that folder: development tools, test browsers and local virtual
+environments too. Its worst match can be in a tool that never reaches your
+server. For a repository, run 1 is cleaner. For what runs, point the tool at
+the image you deploy, or use run 2.
+
+### Which run to start with
+
+- **Your app is deployed:** run 2, or run 3 if it is in two places.
+- **Nothing is deployed yet:** run 1.
+- **You want an answer in five minutes:** run 1 now, then run 2 when you
+  have ssh to the server.
+
 ## What it can read
 
 The skill can look at your stack in five ways. Each needs its own kind of
@@ -187,7 +292,7 @@ release file, and not when all you have is its source folder.
 **Listed is not the same as checked.** The file lists every package the
 skill finds. Which ones are compared with known vulnerabilities depends on
 the checker. Grype has its own list. AppSec Watch compares npm, Go, PyPI
-(Python) and Maven (Java) packages, and some Linux releases, language runtimes and applications:
+(Python), Maven (Java) and Composer (PHP) packages, and some Linux releases, language runtimes and applications:
 [references/coverage.md](references/coverage.md) names each one. It shows
 every other package as not compared, never as clear.
 
