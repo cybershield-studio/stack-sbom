@@ -11,6 +11,14 @@ them under its own heading, `## Release <number> (<date>)`.
 
 ## Unreleased
 
+## Release 25 (2027-01-01)
+
+### Changed
+
+- Plainer words in the check's messages, such as "We can't check this
+  package, but it doesn't stop the upload by itself." The rules are the
+  same: the check accepts and refuses the same files as before.
+
 ## Release 24 (2026-12-31)
 
 ### Added
